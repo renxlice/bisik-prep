@@ -24,7 +24,8 @@ const state = {
   report: null,
   questions: [],
   activeQuestionIdx: 0,
-  sevFilter: "all",
+  queueView: "conflicts", // "conflicts" | "uncited"
+  selectedQueueIdx: 0,
   displayedScore: 0,
   scoreRaf: null,
   recognition: null,
@@ -51,6 +52,14 @@ function safeStorageGet(key) {
 }
 function safeStorageSet(key, val) {
   try { window.localStorage.setItem(key, val); } catch (_) {}
+}
+
+function highlightTermInSentence(sentence, term, cssClass) {
+  const safeSentence = escapeHtml(sentence);
+  if (!term) return safeSentence;
+  const safeTerm = escapeHtml(term);
+  const escRe = safeTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return safeSentence.replace(new RegExp(escRe, "i"), (m) => `<mark class="${cssClass}">${m}</mark>`);
 }
 
 let toastTimer = null;
@@ -83,18 +92,18 @@ function animateReadinessRing(targetScore, conflictsCount) {
   const statusEl = $("vault-readiness-status");
   if (!ringEl || !valEl) return;
 
-  const isReady = targetScore >= 85 && conflictsCount === 0;
+  const isReady = conflictsCount === 0 && targetScore >= 85;
   ringWrap?.classList.toggle("is-ready", isReady);
   if (statusEl) {
     statusEl.classList.toggle("is-ready", isReady);
     if (conflictsCount === 0 && targetScore >= 85) {
-      statusEl.textContent = "Defense ready · All checked numbers align";
+      statusEl.textContent = "Ready to present";
     } else if (conflictsCount === 0) {
-      statusEl.textContent = "Zero conflicts · Consider citing headline slide numbers";
+      statusEl.textContent = "All numbers match";
     } else if (conflictsCount === 1) {
-      statusEl.textContent = "Almost ready · 1 conflict left to sync";
+      statusEl.textContent = "1 slide number needs syncing";
     } else {
-      statusEl.textContent = `Needs sync · ${conflictsCount} conflicts flagged before presenting`;
+      statusEl.textContent = `${conflictsCount} slide numbers need syncing`;
     }
   }
 
@@ -128,23 +137,13 @@ function updateTabIndicator() {
   ind.style.transform = `translateX(${active.offsetLeft}px)`;
 }
 
-function syncSampleButtons() {
+function syncWorkspaceButtons() {
   const bThesis = $("btn-sample-thesis");
   const bRob = $("btn-sample-robotics");
-  if (!bThesis || !bRob) return;
-  const thesisActive = !state.isCustomUpload && state.activeSampleKey === "thesis";
-  const robActive = !state.isCustomUpload && state.activeSampleKey === "robotics";
-  bThesis.classList.toggle("btn-primary", thesisActive);
-  bThesis.classList.toggle("btn-secondary", !thesisActive);
-  bRob.classList.toggle("btn-primary", robActive);
-  bRob.classList.toggle("btn-secondary", !robActive);
-}
-
-function resetSeverityFilter() {
-  state.sevFilter = "all";
-  document.querySelectorAll(".chip").forEach((c) => {
-    c.classList.toggle("active", c.dataset.sev === "all");
-  });
+  const bUp = $("drop-zone");
+  bThesis?.classList.toggle("is-active", !state.isCustomUpload && state.activeSampleKey === "thesis");
+  bRob?.classList.toggle("is-active", !state.isCustomUpload && state.activeSampleKey === "robotics");
+  bUp?.classList.toggle("is-active", state.isCustomUpload);
 }
 
 function runAuditAndRender(documents, title, isCustomUpload = false, preservePatchHistory = false) {
@@ -156,42 +155,36 @@ function runAuditAndRender(documents, title, isCustomUpload = false, preservePat
     state.originalDocuments = documents;
     state.appliedPatches = [];
     state.undoStack = [];
+    state.queueView = "conflicts";
+    state.selectedQueueIdx = 0;
   }
   state.documents = documents;
   state.report = auditDocumentsForContradictions(documents);
   state.questions = generatePracticeQuestions(state.report);
   state.activeQuestionIdx = 0;
 
-  resetSeverityFilter();
-  syncSampleButtons();
+  syncWorkspaceButtons();
   $("rehearsal-transcript").value = "";
   $("coach-feedback").classList.add("hidden");
 
-  renderVaultStrip();
-  renderAppliedPatches();
-  renderContradictions();
+  renderStudioHeader();
+  renderEditorialWorkbench();
   renderRehearsal();
   renderExportPreviews();
   requestAnimationFrame(updateTabIndicator);
 }
 
-function renderVaultStrip() {
-  const r = state.report;
-  const s = r.summary;
-
+function renderStudioHeader() {
+  const s = state.report.summary;
   animateReadinessRing(s.readinessScore, s.contradictionsFound);
 
-  const modeTag = state.isCustomUpload
-    ? `<span class="v-mode-tag custom">Your local files</span>`
-    : `<span class="v-mode-tag">Demo sample</span>`;
   const clearBtn = state.isCustomUpload
-    ? `<button id="btn-clear-uploads" class="v-clear-btn" type="button" title="Return to Thesis Defense sample">Reset sample</button>`
+    ? `<button id="btn-clear-uploads" class="v-clear-btn" type="button">Reset sample</button>`
     : "";
 
   $("vault-files").innerHTML =
-    modeTag +
     state.documents
-      .map((d) => `<span class="v-file-pill">${escapeHtml(d.name)}<span>${d.pages.length} ${d.role === "slides" ? "slides" : "pg"}</span></span>`)
+      .map((d) => `<span class="st-file-chip">${escapeHtml(d.name)}<span>${d.pages.length} ${d.role === "slides" ? "slides" : "pg"}</span></span>`)
       .join("") +
     clearBtn;
 
@@ -200,151 +193,383 @@ function renderVaultStrip() {
       state.activeSampleKey = "thesis";
       const pack = loadThesisDefenseSample();
       runAuditAndRender(pack.documents, pack.title, false);
-      setStatus("Reset to Thesis Defense sample pack (3 files · 0 bytes uploaded).");
-      showToast("Restored Thesis Defense sample pack");
+      setStatus("");
+      showToast("Restored Thesis Defense sample");
     });
   }
 
-  const scoreClass = s.readinessScore >= 85 ? "ok" : "warn";
-  const readinessTip = "Slide Readiness Score (0-100): starts at 100 and deducts 14 pts per High conflict, 7 pts per Medium conflict, and 3 pts per uncited slide claim.";
-  $("vault-metrics").innerHTML = `
-    <span class="vm-item ${scoreClass}" title="${readinessTip}"><strong>${s.readinessScore}/100</strong> <span>Slide readiness</span></span>
-    <span class="vm-item ${s.contradictionsFound > 0 ? "warn" : "ok"}" title="Cross-document numeric contradictions detected between your files"><strong>${s.contradictionsFound}</strong> <span>Conflicts</span></span>
-    <span class="vm-item" title="Structured numeric metrics (%, $, Rp, ms, kg, counts, ratios) extracted locally"><strong>${s.claimsExtracted}</strong> <span>Claims</span></span>
-    <span class="vm-item ok" title="Total in-browser audit duration with 0 bytes uploaded"><strong>${s.elapsedMs} ms</strong> <span>Local audit</span></span>
-  `;
-
+  $("vault-metrics").textContent = `${s.documentsScanned} ${s.documentsScanned === 1 ? "file" : "files"} · ${s.elapsedMs} ms local audit`;
   $("badge-conflicts").textContent = String(s.contradictionsFound);
   $("badge-questions").textContent = String(state.questions.length);
 }
 
-function renderAppliedPatches() {
-  const bar = $("applied-patches-bar");
-  if (!bar) return;
-  if (state.appliedPatches.length === 0) {
-    bar.classList.add("hidden");
-    bar.innerHTML = "";
-    return;
+// Build combined ledger items: unresolved conflicts + already-synced patches (so items never vanish abruptly!)
+function getConflictLedgerList() {
+  const items = [];
+  for (const c of state.report.contradictions || []) {
+    items.push({ type: "conflict", resolved: false, conflict: c });
   }
-  bar.classList.remove("hidden");
-  const pills = state.appliedPatches
-    .map(
-      (p) =>
-        `<span class="patch-pill"><strong>${escapeHtml(p.location)}:</strong> <del class="diff-old">${escapeHtml(p.beforeValue)}</del> &rarr; <ins class="diff-new">${escapeHtml(p.afterValue)}</ins></span>`
-    )
-    .join("");
-  bar.innerHTML = `
-    <div class="patch-bar-head">
-      <span><strong>${state.appliedPatches.length} live slide ${state.appliedPatches.length === 1 ? "fix" : "fixes"} applied locally</strong> (Readiness updated to ${state.report.summary.readinessScore}/100)</span>
-      <div class="patch-bar-actions">
-        <button id="btn-undo-patch" class="btn btn-secondary btn-xs" type="button">Undo last</button>
-        <button id="btn-reset-patches" class="btn btn-ghost btn-xs" type="button">Reset all fixes</button>
-      </div>
-    </div>
-    <div class="patch-pill-row">${pills}</div>
-  `;
-  $("btn-undo-patch")?.addEventListener("click", () => {
-    if (state.undoStack.length === 0) return;
-    const prevDocs = state.undoStack.pop();
-    state.appliedPatches.pop();
-    runAuditAndRender(prevDocs, state.scenarioTitle, state.isCustomUpload, true);
-    setStatus("Reverted the last slide fix locally.");
-    showToast("Undid last slide fix");
-  });
-  $("btn-reset-patches")?.addEventListener("click", () => {
-    runAuditAndRender(state.originalDocuments, state.scenarioTitle, state.isCustomUpload, false);
-    setStatus("Restored original unpatched files.");
-    showToast("Restored original slides");
-  });
+  for (let i = state.appliedPatches.length - 1; i >= 0; i--) {
+    items.push({ type: "patch", resolved: true, patch: state.appliedPatches[i], patchIndex: i });
+  }
+  return items;
 }
 
-function renderContradictions() {
-  const r = state.report;
-  const s = r.summary;
-  $("audit-subtitle").textContent =
-    `${state.scenarioTitle} · Scanned ${s.documentsScanned} files (${s.totalPages} pages, ${s.claimsExtracted} numeric claims) locally in ${s.elapsedMs} ms.`;
+function renderEditorialWorkbench() {
+  const conflictItems = getConflictLedgerList();
+  const uncitedItems = state.report.uncitedSlideClaims || [];
 
-  const list = r.contradictions.filter((c) => state.sevFilter === "all" || c.severity === state.sevFilter);
-  const container = $("contradiction-list");
+  $("qf-conflicts-count").textContent = String(state.report.contradictions.length);
+  $("qf-uncited-count").textContent = String(uncitedItems.length);
 
+  document.querySelectorAll(".lf-btn").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.queueView === state.queueView);
+  });
+
+  const activeList = state.queueView === "conflicts" ? conflictItems : uncitedItems;
+  if (state.selectedQueueIdx >= activeList.length) {
+    state.selectedQueueIdx = Math.max(0, activeList.length - 1);
+  }
+
+  const listEl = $("ledger-items");
+  const footEl = $("ledger-footer");
+  const stageEl = $("proof-stage");
+
+  // Single-file guidance when user uploaded only 1 document so far
   if (state.documents.length < 2) {
     const singleName = escapeHtml(state.documents[0]?.name || "your file");
-    container.innerHTML = `<div class="conflict-card" style="border-left-color:#b45309;"><div class="cc-title">1 file loaded (${singleName}): add a 2nd file to compare across documents.</div><p class="panel-sub" style="margin-top:6px;">Drop your slide deck, draft report, or budget sheet into the upload zone above to run cross-document contradiction detection (up to 5 files locally).</p></div>`;
-  } else if (list.length === 0) {
-    const filterNote = state.sevFilter === "all" ? "" : `${state.sevFilter}-severity `;
-    container.innerHTML = `<div class="conflict-card" style="border-left-color:#15803d;"><div class="cc-title">No ${filterNote}cross-document contradictions found.</div><p class="panel-sub" style="margin-top:6px;">${state.sevFilter === "all" ? "Your numeric figures align cleanly across the loaded files." : "Switch the filter back to All to inspect other detected conflicts."}</p></div>`;
-  } else {
-    container.innerHTML = list
-      .map(
-        (c, idx) => `
-      <article class="conflict-card ${c.severity}" style="--cd: ${Math.min(idx, 5) * 55}ms;">
-        <div class="cc-top">
-          <div class="cc-title">${escapeHtml(c.metric)}</div>
-          <div class="cc-tags">
-            <span class="delta-tag">Delta: ${escapeHtml(c.deltaFormatted)}</span>
-            <span class="sev-tag ${c.severity}">${c.severity === "high" ? "High severity" : "Medium"}</span>
-          </div>
-        </div>
-        <div class="cc-compare">
-          <div class="cc-side">
-            <div class="cc-loc"><span>${escapeHtml(c.claimA.location)}</span><span>Draft / Slide</span></div>
-            <div class="cc-val">${escapeHtml(c.claimA.rawValue)}</div>
-            <div class="cc-sent">${escapeHtml(c.claimA.sentence)}</div>
-          </div>
-          <div class="cc-side verified">
-            <div class="cc-loc"><span>${escapeHtml(c.claimB.location)}</span><span>Reference report</span></div>
-            <div class="cc-val">${escapeHtml(c.claimB.rawValue)}</div>
-            <div class="cc-sent">${escapeHtml(c.claimB.sentence)}</div>
-          </div>
-        </div>
-        <div class="cc-fix">
-          <span><strong>Action:</strong> ${escapeHtml(c.recommendedAction)}</span>
-          <div class="cc-fix-actions">
-            ${c.kind !== "polarity" ? `<button class="btn btn-primary btn-xs btn-apply-fix" data-cid="${escapeHtml(c.id)}" type="button">Sync slide to ${escapeHtml(c.claimB.rawValue)}</button>` : ""}
-            <button class="btn btn-ghost btn-xs btn-practice-conflict" data-cid="${escapeHtml(c.id)}" type="button">Practice answering this</button>
-          </div>
-        </div>
-      </article>`
-      )
-      .join("");
+    listEl.innerHTML = `<div class="ledger-row is-active"><div class="lr-title">${singleName}</div><div class="lr-loc">Waiting for 2nd file</div></div>`;
+    footEl.innerHTML = "";
+    stageEl.innerHTML = `
+      <div class="empty-proof">
+        <h3>Add a second file to start comparing</h3>
+        <p>You loaded <strong>${singleName}</strong> locally (0 bytes uploaded). Drop or upload your slide deck, report, or budget sheet so Bisik Prep can check for conflicting numbers across both documents.</p>
+        <label class="btn btn-primary" for="file-input">Upload 2nd file</label>
+      </div>`;
+    return;
+  }
 
-    container.querySelectorAll(".btn-apply-fix").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const conflict = state.report.contradictions.find((item) => item.id === btn.dataset.cid);
-        if (!conflict) return;
-        const { documents: patchedDocs, patch } = applyContradictionFix(state.documents, conflict);
-        if (!patch) return;
-        state.undoStack.push(state.documents);
-        state.appliedPatches.push(patch);
-        runAuditAndRender(patchedDocs, state.scenarioTitle, state.isCustomUpload, true);
-        setStatus(`Synced ${patch.location} (${patch.beforeValue} -> ${patch.afterValue}) locally. New Slide readiness: ${state.report.summary.readinessScore}/100.`);
-        showToast(`Synced ${patch.beforeValue} -> ${patch.afterValue} · Readiness ${state.report.summary.readinessScore}/100`);
+  // Render Left Ledger Queue
+  if (state.queueView === "conflicts") {
+    if (conflictItems.length === 0) {
+      listEl.innerHTML = `<div class="ledger-row is-resolved is-active"><div class="lr-top"><div class="lr-title-wrap"><span class="lr-check" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span><span class="lr-title">All numbers aligned</span></div></div></div>`;
+    } else {
+      listEl.innerHTML = conflictItems
+        .map((item, idx) => {
+          const active = idx === state.selectedQueueIdx ? "is-active" : "";
+          if (!item.resolved) {
+            const c = item.conflict;
+            const shortLoc = `${c.claimA.unitLabel} ${c.claimA.page}`;
+            return `
+              <button class="ledger-row ${active}" data-lidx="${idx}" type="button">
+                <div class="lr-top">
+                  <div class="lr-title-wrap">
+                    <span class="lr-dot ${c.severity === "medium" ? "is-medium" : ""}"></span>
+                    <span class="lr-title">${escapeHtml(c.metric)}</span>
+                  </div>
+                  <span class="lr-loc">${escapeHtml(shortLoc)}</span>
+                </div>
+                <div class="lr-diff">
+                  <span class="lr-old">${escapeHtml(c.claimA.rawValue)}</span>
+                  <span class="lr-arrow">&rarr;</span>
+                  <span class="lr-new">${escapeHtml(c.claimB.rawValue)}</span>
+                </div>
+              </button>`;
+          }
+          const p = item.patch;
+          return `
+            <button class="ledger-row is-resolved ${active}" data-lidx="${idx}" type="button">
+              <div class="lr-top">
+                <div class="lr-title-wrap">
+                  <span class="lr-check" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                  <span class="lr-title">${escapeHtml(p.metric)}</span>
+                </div>
+                <span class="lr-loc">Synced</span>
+              </div>
+              <div class="lr-diff">
+                <span class="lr-old">${escapeHtml(p.beforeValue)}</span>
+                <span class="lr-arrow">&rarr;</span>
+                <span class="lr-new">${escapeHtml(p.afterValue)}</span>
+              </div>
+            </button>`;
+        })
+        .join("");
+    }
+
+    // Left Ledger Footer Actions (Sync all / Reset all)
+    const remainingNumeric = state.report.contradictions.filter((c) => c.kind !== "polarity").length;
+    if (remainingNumeric > 0 || state.appliedPatches.length > 0) {
+      footEl.innerHTML = `
+        ${remainingNumeric > 0 ? `<button id="btn-sync-all" class="btn btn-primary btn-xs" type="button">Sync all ${remainingNumeric} slides</button>` : ""}
+        ${state.appliedPatches.length > 0 ? `<button id="btn-reset-patches" class="btn btn-secondary btn-xs" type="button">Reset fixes</button>` : ""}
+      `;
+      $("btn-sync-all")?.addEventListener("click", () => {
+        let docs = state.documents;
+        let rep = state.report;
+        let count = 0;
+        for (let guard = 0; guard < 10; guard++) {
+          const nextConflict = rep.contradictions.find((c) => c.kind !== "polarity");
+          if (!nextConflict) break;
+          const res = applyContradictionFix(docs, nextConflict);
+          if (!res.patch) break;
+          state.undoStack.push(docs);
+          state.appliedPatches.push(res.patch);
+          docs = res.documents;
+          rep = auditDocumentsForContradictions(docs);
+          count += 1;
+        }
+        if (count > 0) {
+          state.selectedQueueIdx = 0;
+          runAuditAndRender(docs, state.scenarioTitle, state.isCustomUpload, true);
+          showToast(`Synced ${count} slides · Readiness ${state.report.summary.readinessScore}/100`);
+        }
       });
-    });
+      $("btn-reset-patches")?.addEventListener("click", () => {
+        runAuditAndRender(state.originalDocuments, state.scenarioTitle, state.isCustomUpload, false);
+        showToast("Restored original slides");
+      });
+    } else {
+      footEl.innerHTML = "";
+    }
+  } else {
+    // Uncited claims ledger
+    if (uncitedItems.length === 0) {
+      listEl.innerHTML = `<div class="ledger-row is-resolved is-active"><div class="lr-title">All slide metrics are cited</div></div>`;
+    } else {
+      listEl.innerHTML = uncitedItems
+        .map((u, idx) => {
+          const active = idx === state.selectedQueueIdx ? "is-active" : "";
+          return `
+            <button class="ledger-row ${active}" data-lidx="${idx}" type="button">
+              <div class="lr-top">
+                <div class="lr-title-wrap">
+                  <span class="lr-dot is-cite"></span>
+                  <span class="lr-title">${escapeHtml(u.domainLabel)}</span>
+                </div>
+                <span class="lr-loc">${escapeHtml(u.unitLabel)} ${u.page}</span>
+              </div>
+              <div class="lr-diff">
+                <span class="lr-old">${escapeHtml(u.rawValue)}</span>
+                <span class="lr-loc">No source label</span>
+              </div>
+            </button>`;
+        })
+        .join("");
+    }
+    footEl.innerHTML = "";
+  }
 
-    container.querySelectorAll(".btn-practice-conflict").forEach((btn) => {
-      btn.addEventListener("click", () => {
+  listEl.querySelectorAll(".ledger-row[data-lidx]").forEach((row) => {
+    row.addEventListener("click", () => {
+      state.selectedQueueIdx = Number(row.dataset.lidx);
+      renderEditorialWorkbench();
+    });
+  });
+
+  // Render Right Spacious Focused Proof Sheet
+  renderProofStage(activeList, stageEl);
+}
+
+function renderProofStage(activeList, stageEl) {
+  if (activeList.length === 0) {
+    stageEl.innerHTML = `
+      <div class="empty-proof">
+        <h3>${state.queueView === "conflicts" ? "Zero cross-document contradictions" : "Every headline slide metric has a citation"}</h3>
+        <p>${state.queueView === "conflicts" ? "Your numeric metrics align cleanly across all loaded documents. Switch to Rehearse Q&A to practice speaking calmly or export your study notes." : "Every quantitative claim on your slides references a table, figure, or verified appendix."}</p>
+      </div>`;
+    return;
+  }
+
+  const total = activeList.length;
+  const idx = state.selectedQueueIdx;
+  const item = activeList[idx];
+
+  const pagerHtml = `
+    <div class="proof-pager">
+      <span>Item ${idx + 1} of ${total}</span>
+      <div class="pager-btns">
+        <button id="btn-proof-prev" class="btn btn-secondary btn-xs" type="button" ${idx === 0 ? "disabled" : ""}>Previous</button>
+        <button id="btn-proof-next" class="btn btn-secondary btn-xs" type="button" ${idx >= total - 1 ? "disabled" : ""}>Next</button>
+      </div>
+    </div>`;
+
+  if (state.queueView === "conflicts") {
+    if (!item.resolved) {
+      const c = item.conflict;
+      const slideQuote = highlightTermInSentence(c.claimA.sentence, c.claimA.rawValue, "hl-draft");
+      const refQuote = highlightTermInSentence(c.claimB.sentence, c.claimB.rawValue, "hl-verified");
+      const shortSlideLoc = `${c.claimA.unitLabel} ${c.claimA.page}`;
+
+      stageEl.innerHTML = `
+        <div class="proof-stage-body">
+          <div class="proof-head">
+            <div class="proof-title-group">
+              <span class="proof-kicker">Mismatch · ${escapeHtml(c.deltaFormatted)} apart</span>
+              <h3 class="proof-title">${escapeHtml(c.metric)}</h3>
+            </div>
+            <div class="proof-head-actions">
+              ${c.kind !== "polarity" ? `<button id="btn-proof-sync" class="btn btn-primary" type="button">Sync ${escapeHtml(shortSlideLoc)} to ${escapeHtml(c.claimB.rawValue)}</button>` : ""}
+              <button id="btn-proof-practice" class="btn btn-secondary" type="button">Practice Q&amp;A</button>
+            </div>
+          </div>
+
+          <div class="proof-sheets">
+            <div class="proof-sheet">
+              <div class="ps-meta">
+                <span class="ps-role">Your slide</span>
+                <span>${escapeHtml(c.claimA.location)}</span>
+              </div>
+              <div class="ps-val-row"><span class="ps-val">${escapeHtml(c.claimA.rawValue)}</span></div>
+              <p class="ps-quote">${slideQuote}</p>
+            </div>
+
+            <div class="proof-sheet is-verified">
+              <div class="ps-meta">
+                <span class="ps-role">Verified source</span>
+                <span>${escapeHtml(c.claimB.location)}</span>
+              </div>
+              <div class="ps-val-row"><span class="ps-val">${escapeHtml(c.claimB.rawValue)}</span></div>
+              <p class="ps-quote">${refQuote}</p>
+            </div>
+          </div>
+
+          <div class="proof-note">
+            ${escapeHtml(c.claimA.location)} lists <strong>${escapeHtml(c.claimA.rawValue)}</strong>, while ${escapeHtml(c.claimB.location)} records <strong>${escapeHtml(c.claimB.rawValue)}</strong>. ${c.kind === "polarity" ? "Align the statistical conclusion on your slide before presenting." : "Syncing updates the slide locally so both documents match before Q&amp;A."}
+          </div>
+        </div>
+        ${pagerHtml}`;
+
+      $("btn-proof-sync")?.addEventListener("click", () => {
+        const res = applyContradictionFix(state.documents, c);
+        if (!res.patch) return;
+        state.undoStack.push(state.documents);
+        state.appliedPatches.push(res.patch);
+        // Keep focus cleanly on next unresolved conflict (or synced item if none left)
+        state.selectedQueueIdx = 0;
+        runAuditAndRender(res.documents, state.scenarioTitle, state.isCustomUpload, true);
+        showToast(`Synced ${res.patch.beforeValue} -> ${res.patch.afterValue} · Readiness ${state.report.summary.readinessScore}/100`);
+      });
+
+      $("btn-proof-practice")?.addEventListener("click", () => {
         stopRehearsal(false);
         state.elapsedSec = 0;
-        const idx = state.questions.findIndex((q) => q.sourceConflictId === btn.dataset.cid);
-        if (idx >= 0) state.activeQuestionIdx = idx;
+        const qIdx = state.questions.findIndex((q) => q.sourceConflictId === c.id);
+        if (qIdx >= 0) state.activeQuestionIdx = qIdx;
         $("rehearsal-transcript").value = "";
         $("coach-feedback").classList.add("hidden");
         switchTab("rehearsal");
         renderRehearsal();
-        $("panel-rehearsal").scrollIntoView({ behavior: "smooth", block: "start" });
       });
+    } else {
+      const p = item.patch;
+      const syncedQuote = highlightTermInSentence(p.afterSnippet, p.afterValue, "hl-verified");
+      stageEl.innerHTML = `
+        <div class="proof-stage-body">
+          <div class="proof-head">
+            <div class="proof-title-group">
+              <span class="proof-kicker is-resolved">Synced locally · Matches verified source</span>
+              <h3 class="proof-title">${escapeHtml(p.metric)}</h3>
+            </div>
+            <div class="proof-head-actions">
+              <button id="btn-proof-undo" class="btn btn-secondary" type="button">Undo this fix</button>
+              <button id="btn-proof-export-jump" class="btn btn-primary" type="button">Export synced slides</button>
+            </div>
+          </div>
+
+          <div class="proof-sheets">
+            <div class="proof-sheet is-synced">
+              <div class="ps-meta">
+                <span class="ps-role">Updated slide</span>
+                <span>${escapeHtml(p.location)}</span>
+              </div>
+              <div class="ps-val-row">
+                <span class="ps-val is-struck">${escapeHtml(p.beforeValue)}</span>
+                <span class="ps-val is-ok">${escapeHtml(p.afterValue)}</span>
+              </div>
+              <p class="ps-quote">${syncedQuote}</p>
+            </div>
+
+            <div class="proof-sheet is-verified">
+              <div class="ps-meta">
+                <span class="ps-role">Verified source</span>
+                <span>${escapeHtml(p.sourceLocation)}</span>
+              </div>
+              <div class="ps-val-row"><span class="ps-val">${escapeHtml(p.afterValue)}</span></div>
+              <p class="ps-quote">Both documents now report <strong>${escapeHtml(p.afterValue)}</strong> cleanly with zero discrepancy.</p>
+            </div>
+          </div>
+
+          <div class="proof-note">
+            Applied locally in your browser. Download your complete synced slide text anytime from the Export tab.
+          </div>
+        </div>
+        ${pagerHtml}`;
+
+      $("btn-proof-undo")?.addEventListener("click", () => {
+        if (state.undoStack.length === 0) return;
+        const prevDocs = state.undoStack.pop();
+        state.appliedPatches.pop();
+        state.selectedQueueIdx = 0;
+        runAuditAndRender(prevDocs, state.scenarioTitle, state.isCustomUpload, true);
+        showToast("Undid last slide fix");
+      });
+      $("btn-proof-export-jump")?.addEventListener("click", () => switchTab("export"));
+    }
+  } else {
+    // Uncited slide claim proof sheet
+    const u = item;
+    const quote = highlightTermInSentence(u.sentence, u.rawValue, "hl-draft");
+    stageEl.innerHTML = `
+      <div class="proof-stage-body">
+        <div class="proof-head">
+          <div class="proof-title-group">
+            <span class="proof-kicker">Citation check · ${escapeHtml(u.location)}</span>
+            <h3 class="proof-title">${escapeHtml(u.domainLabel)}</h3>
+          </div>
+          <div class="proof-head-actions">
+            <button id="btn-uncited-practice" class="btn btn-primary" type="button">Practice defending this figure</button>
+          </div>
+        </div>
+
+        <div class="proof-sheet">
+          <div class="ps-meta">
+            <span class="ps-role">Headline slide metric without explicit source</span>
+            <span>${escapeHtml(u.location)}</span>
+          </div>
+          <div class="ps-val-row"><span class="ps-val">${escapeHtml(u.rawValue)}</span></div>
+          <p class="ps-quote">${quote}</p>
+        </div>
+
+        <div class="proof-note">
+          Judges often ask where headline slide numbers come from. Add a compact source label like "(Table 4.3)" or "(Appendix B)" in the slide footer so reviewers can trace <strong>${escapeHtml(u.rawValue)}</strong> immediately.
+        </div>
+      </div>
+      ${pagerHtml}`;
+
+    $("btn-uncited-practice")?.addEventListener("click", () => {
+      stopRehearsal(false);
+      state.elapsedSec = 0;
+      const qIdx = state.questions.findIndex((q) => (q.expectedNumbers || []).includes(u.rawValue));
+      if (qIdx >= 0) state.activeQuestionIdx = qIdx;
+      $("rehearsal-transcript").value = "";
+      $("coach-feedback").classList.add("hidden");
+      switchTab("rehearsal");
+      renderRehearsal();
     });
   }
 
-  const uncited = r.uncitedSlideClaims || [];
-  $("uncited-section").style.display = uncited.length > 0 ? "block" : "none";
-  $("uncited-list").innerHTML = uncited
-    .map(
-      (u) =>
-        `<li><code>${escapeHtml(u.location)}</code> states <strong>${escapeHtml(u.rawValue)}</strong> (${escapeHtml(u.domainLabel)}) without an explicit Table/Figure/Appendix citation.</li>`
-    )
-    .join("");
+  $("btn-proof-prev")?.addEventListener("click", () => {
+    if (state.selectedQueueIdx > 0) {
+      state.selectedQueueIdx -= 1;
+      renderEditorialWorkbench();
+    }
+  });
+  $("btn-proof-next")?.addEventListener("click", () => {
+    if (state.selectedQueueIdx < total - 1) {
+      state.selectedQueueIdx += 1;
+      renderEditorialWorkbench();
+    }
+  });
 }
 
 function formatSec(sec) {
@@ -401,7 +626,6 @@ function scoreDelivery(forcedDuration = null) {
   const q = state.questions[state.activeQuestionIdx];
   const txt = $("rehearsal-transcript").value.trim();
   if (!txt) {
-    setStatus("Speak or type an answer before scoring.", true);
     showToast("Type or speak an answer first");
     return;
   }
@@ -440,20 +664,12 @@ function scoreDelivery(forcedDuration = null) {
 }
 
 function stopVoiceVisualizer() {
-  if (state.audioRaf) {
-    cancelAnimationFrame(state.audioRaf);
-    state.audioRaf = null;
-  }
+  if (state.audioRaf) { cancelAnimationFrame(state.audioRaf); state.audioRaf = null; }
   if (state.audioStream) {
-    state.audioStream.getTracks().forEach((t) => {
-      try { t.stop(); } catch (_) {}
-    });
+    state.audioStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
     state.audioStream = null;
   }
-  if (state.audioCtx) {
-    try { state.audioCtx.close(); } catch (_) {}
-    state.audioCtx = null;
-  }
+  if (state.audioCtx) { try { state.audioCtx.close(); } catch (_) {} state.audioCtx = null; }
   $("voice-meter-bar")?.classList.add("hidden");
 }
 
@@ -487,9 +703,7 @@ async function startVoiceVisualizer() {
       };
       state.audioRaf = requestAnimationFrame(tick);
       return;
-    } catch (_) {
-      // Fall back to subtle calm timer bar animation if mic is unavailable
-    }
+    } catch (_) {}
   }
 
   let phase = 0;
@@ -537,31 +751,20 @@ function startRehearsal() {
     rec.onerror = (ev) => {
       const code = ev?.error || "";
       if (code === "not-allowed" || code === "service-not-allowed") {
-        setStatus("Microphone permission denied. Type your answer below and click Score typed answer.", true);
+        showToast("Microphone permission denied · Type your answer below instead");
       } else if (code === "audio-capture") {
-        setStatus("No microphone detected. You can type your answer below and click Score typed answer.", true);
-      } else if (code === "no-speech") {
-        setStatus("No speech detected yet. Speak clearly or type your response below.");
+        showToast("No microphone detected · Type your answer below instead");
       }
     };
-    try {
-      rec.start();
-      state.recognition = rec;
-    } catch (_) {}
+    try { rec.start(); state.recognition = rec; } catch (_) {}
   } else {
-    setStatus("Timer started. Type your answer below (Web Speech API is available in Chrome/Edge).");
+    showToast("Timer started · Type your answer below");
   }
 }
 
 function stopRehearsal(shouldScore = true) {
-  if (state.timerInterval) {
-    clearInterval(state.timerInterval);
-    state.timerInterval = null;
-  }
-  if (state.recognition) {
-    try { state.recognition.stop(); } catch (_) {}
-    state.recognition = null;
-  }
+  if (state.timerInterval) { clearInterval(state.timerInterval); state.timerInterval = null; }
+  if (state.recognition) { try { state.recognition.stop(); } catch (_) {} state.recognition = null; }
   stopVoiceVisualizer();
   const micBtn = $("btn-mic");
   const stopBtn = $("btn-stop-mic");
@@ -604,17 +807,11 @@ function switchTab(tabName) {
   requestAnimationFrame(updateTabIndicator);
 }
 
-// Self-healing PDF.js loader with automatic CDN failover & retry-on-error (never caches a rejected promise)
+// Self-healing PDF.js loader with automatic CDN failover & retry-on-error
 let pdfjsPromise = null;
 const PDFJS_SOURCES = [
-  {
-    lib: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.min.mjs",
-    worker: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.worker.min.mjs"
-  },
-  {
-    lib: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs",
-    worker: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs"
-  }
+  { lib: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.min.mjs", worker: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.worker.min.mjs" },
+  { lib: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs", worker: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs" }
 ];
 
 async function ensurePdfJs() {
@@ -630,8 +827,8 @@ async function ensurePdfJs() {
           lastErr = err;
         }
       }
-      pdfjsPromise = null; // Self-heal: allow clean retry once network returns
-      throw lastErr || new Error("PDF parser could not load while offline. Try .pptx, .docx, .md, or .txt, or retry when back online.");
+      pdfjsPromise = null;
+      throw lastErr || new Error("PDF parser could not load while offline. Try .pptx, .docx, .md, or .txt.");
     })();
   }
   return pdfjsPromise;
@@ -664,9 +861,7 @@ async function parseUploadedFile(file) {
 
   const buf = await file.arrayBuffer();
   const magic = validateFileMagicBytes(ext, new Uint8Array(buf));
-  if (!magic.ok) {
-    throw new Error(`${name}: ${magic.reason}`);
-  }
+  if (!magic.ok) throw new Error(`${name}: ${magic.reason}`);
 
   const role = ext === ".pptx" || /slide|deck|pitch/i.test(name) ? "slides" : "reference";
 
@@ -713,9 +908,7 @@ async function parseUploadedFile(file) {
     for (let i = 0; i < chartEntries.length; i++) {
       const cXml = await readZipEntryBounded(zip.file(chartEntries[i]), runningBytes);
       const parsed = parseOoxmlChartXml(cXml, `Slide Chart ${i + 1}`);
-      if (parsed) {
-        pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
-      }
+      if (parsed) pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
     }
     return { name, role: "slides", pages };
   }
@@ -745,9 +938,7 @@ async function parseUploadedFile(file) {
     for (let i = 0; i < chartEntries.length; i++) {
       const cXml = await readZipEntryBounded(zip.file(chartEntries[i]), runningBytes);
       const parsed = parseOoxmlChartXml(cXml, `Chart ${i + 1}`);
-      if (parsed) {
-        pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
-      }
+      if (parsed) pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
     }
     return { name, role, pages };
   }
@@ -759,53 +950,47 @@ async function handleFileList(files) {
   const arr = Array.from(files || []);
   if (arr.length === 0) return;
   const baseDocs = state.isCustomUpload ? [...state.documents] : [];
-  const remainingSlots = Math.max(0, 5 - baseDocs.length);
-  const toParse = state.isCustomUpload && arr.length <= remainingSlots ? arr : arr.slice(0, 5);
+  const remainingSlots = Math.max(0, SECURITY_LIMITS.MAX_FILES - baseDocs.length);
+  const toParse = state.isCustomUpload && arr.length <= remainingSlots ? arr : arr.slice(0, SECURITY_LIMITS.MAX_FILES);
   const willAppend = state.isCustomUpload && arr.length <= remainingSlots && baseDocs.length > 0;
 
   setStatus(`Parsing ${toParse.length} file(s) locally in your browser...`);
   try {
     const parsedDocs = [];
-    for (const f of toParse) {
-      parsedDocs.push(await parseUploadedFile(f));
-    }
+    for (const f of toParse) parsedDocs.push(await parseUploadedFile(f));
     let finalDocs;
     if (willAppend) {
       const byName = new Map(baseDocs.map((d) => [d.name, d]));
       for (const d of parsedDocs) byName.set(d.name, d);
-      finalDocs = [...byName.values()].slice(0, 5);
+      finalDocs = [...byName.values()].slice(0, SECURITY_LIMITS.MAX_FILES);
     } else {
       finalDocs = parsedDocs;
     }
     runAuditAndRender(finalDocs, `Local Student Upload (${finalDocs.length} ${finalDocs.length === 1 ? "file" : "files"})`, true);
-    const msg =
+    setStatus(
       finalDocs.length === 1
-        ? `Parsed ${finalDocs[0].name} locally (0 bytes uploaded). Drop a 2nd file to compare across documents.`
-        : `Parsed ${finalDocs.length} local file(s) with 0 bytes uploaded.`;
-    setStatus(msg);
-    showToast(finalDocs.length === 1 ? `Loaded ${finalDocs[0].name} · Add 1 more file to audit` : `Audited ${finalDocs.length} local files`);
+        ? `Parsed ${finalDocs[0].name} locally (0 bytes uploaded). Drop a 2nd file to compare.`
+        : `Parsed ${finalDocs.length} local files with 0 bytes uploaded.`
+    );
+    showToast(finalDocs.length === 1 ? `Loaded ${finalDocs[0].name} · Add 1 more file to compare` : `Audited ${finalDocs.length} local files`);
   } catch (err) {
     setStatus(err.message || "Could not parse uploaded file.", true);
   }
 }
 
-// Interactive Hero 3D Desk + Before/After Sync Toggle (Alt+S)
+// Interactive Hero 3D Desk + Silky Zero-Reflow Before/After Sync Toggle (Alt+S)
 function initHeroStudio() {
   const hero = $("hero-inset");
-  const seg = document.querySelector(".desk-seg");
+  const deskShell = document.querySelector(".desk-shell");
   const segBtns = Array.from(document.querySelectorAll(".desk-seg-btn"));
   const card = $("desk-card");
   const badge = $("desk-badge");
-  const status = $("desk-status");
-  const slideNote = $("desk-slide-note");
-  const qTag = $("desk-q-tag");
-  const qText = $("desk-q-text");
 
   let mode = "before";
   const applyDeskMode = (next) => {
     mode = next;
     const isAfter = mode === "after";
-    seg?.classList.toggle("is-after", isAfter);
+    deskShell?.classList.toggle("is-synced", isAfter);
     card?.classList.toggle("is-synced", isAfter);
     segBtns.forEach((b) => {
       const active = b.dataset.deskMode === mode;
@@ -817,10 +1002,6 @@ function initHeroStudio() {
       badge.classList.toggle("is-ok", isAfter);
       badge.classList.toggle("is-warn", !isAfter);
     }
-    if (status) status.textContent = isAfter ? "0 mismatches · Defense ready" : "3 mismatches caught · 1.13 ms";
-    if (slideNote) slideNote.textContent = isAfter ? "Synced locally to match Chapter 4 Table 4.3" : "Conflicts with Table 4.3 by 2.4 percentage points";
-    if (qTag) qTag.textContent = isAfter ? "Verified" : "Examiner risk";
-    if (qText) qText.textContent = isAfter ? "All slide numbers align with Final-Thesis-2026.pdf. Ready to present." : "Slide 14 says 94.2% while Table 4.3 reports 91.8%. Which number is true?";
   };
 
   segBtns.forEach((b) => b.addEventListener("click", () => applyDeskMode(b.dataset.deskMode)));
@@ -831,23 +1012,18 @@ function initHeroStudio() {
     }
   });
 
-  // Subtle ambient cursor light + gentle 3D tilt (desktop pointers only, reduced-motion safe)
   const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
   if (!reduceMotion && hero && card && window.matchMedia?.("(pointer: fine)")?.matches) {
     hero.addEventListener("pointermove", (e) => {
       const r = hero.getBoundingClientRect();
-      const px = ((e.clientX - r.left) / r.width) * 100;
-      const py = ((e.clientY - r.top) / r.height) * 100;
-      hero.style.setProperty("--hero-mx", `${px.toFixed(1)}%`);
-      hero.style.setProperty("--hero-my", `${py.toFixed(1)}%`);
+      hero.style.setProperty("--hero-mx", `${(((e.clientX - r.left) / r.width) * 100).toFixed(1)}%`);
+      hero.style.setProperty("--hero-my", `${(((e.clientY - r.top) / r.height) * 100).toFixed(1)}%`);
 
       const cr = card.getBoundingClientRect();
-      const dx = (e.clientX - (cr.left + cr.width / 2)) / (cr.width / 2);
-      const dy = (e.clientY - (cr.top + cr.height / 2)) / (cr.height / 2);
-      const clampedX = Math.max(-1, Math.min(1, dx));
-      const clampedY = Math.max(-1, Math.min(1, dy));
-      card.style.setProperty("--rx", `${(-clampedY * 4.2).toFixed(2)}deg`);
-      card.style.setProperty("--ry", `${(clampedX * 4.2).toFixed(2)}deg`);
+      const dx = Math.max(-1, Math.min(1, (e.clientX - (cr.left + cr.width / 2)) / (cr.width / 2)));
+      const dy = Math.max(-1, Math.min(1, (e.clientY - (cr.top + cr.height / 2)) / (cr.height / 2)));
+      card.style.setProperty("--rx", `${(-dy * 4.0).toFixed(2)}deg`);
+      card.style.setProperty("--ry", `${(dx * 4.0).toFixed(2)}deg`);
     });
     hero.addEventListener("pointerleave", () => {
       card.style.setProperty("--rx", "0deg");
@@ -870,8 +1046,7 @@ function initScrollChoreography() {
     ticking = true;
     requestAnimationFrame(() => {
       const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      const p = Math.max(0, Math.min(1, window.scrollY / max));
-      topbar?.style.setProperty("--scroll-p", p.toFixed(4));
+      topbar?.style.setProperty("--scroll-p", Math.max(0, Math.min(1, window.scrollY / max)).toFixed(4));
       ticking = false;
     });
   };
@@ -899,115 +1074,7 @@ function initScrollChoreography() {
   }
 }
 
-// Wire workspace UI events
-document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
-window.addEventListener("resize", () => requestAnimationFrame(updateTabIndicator), { passive: true });
-
-document.querySelectorAll(".chip").forEach((ch) => {
-  ch.addEventListener("click", () => {
-    document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
-    ch.classList.add("active");
-    state.sevFilter = ch.dataset.sev;
-    renderContradictions();
-  });
-});
-
-$("btn-sample-thesis").addEventListener("click", () => {
-  state.activeSampleKey = "thesis";
-  const pack = loadThesisDefenseSample();
-  runAuditAndRender(pack.documents, pack.title, false);
-  setStatus("Loaded Thesis Defense Pack (3 files · 0 bytes uploaded).");
-  showToast("Loaded Thesis Defense Pack");
-});
-
-$("btn-sample-robotics").addEventListener("click", () => {
-  state.activeSampleKey = "robotics";
-  const pack = loadCommunityRoboticsSample();
-  runAuditAndRender(pack.documents, pack.title, false);
-  setStatus("Loaded Robotics & Community Grant Pack (2 files · 0 bytes uploaded).");
-  showToast("Loaded Robotics & Club Grant Pack");
-});
-
-const dz = $("drop-zone");
-dz.addEventListener("dragover", (e) => { e.preventDefault(); dz.classList.add("drag-over"); });
-dz.addEventListener("dragleave", () => dz.classList.remove("drag-over"));
-dz.addEventListener("drop", (e) => {
-  e.preventDefault();
-  dz.classList.remove("drag-over");
-  handleFileList(e.dataTransfer?.files);
-});
-$("file-input").addEventListener("change", (e) => {
-  handleFileList(e.target.files);
-  e.target.value = "";
-});
-
-$("btn-mic").addEventListener("click", startRehearsal);
-$("btn-stop-mic").addEventListener("click", () => stopRehearsal(true));
-$("btn-score-text").addEventListener("click", () => scoreDelivery());
-$("rehearsal-transcript").addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-    e.preventDefault();
-    scoreDelivery();
-  }
-});
-
-$("btn-demo-answer").addEventListener("click", () => {
-  const q = state.questions[state.activeQuestionIdx];
-  if (!q) return;
-  if (q.category === "Contradiction Trap" && q.expectedNumbers?.length >= 2) {
-    const verified = q.expectedNumbers[0];
-    const draft = q.expectedNumbers[1];
-    $("rehearsal-transcript").value =
-      `Thank you for catching that mismatch. The verified figure from our audited reference report is ${verified}. ` +
-      `The ${draft} listed on the slide came from an earlier draft, and I will update the deck before final submission so every number aligns cleanly.`;
-  } else if (q.category === "Evidence Verification" && q.expectedNumbers?.length >= 1) {
-    const figure = q.expectedNumbers[0];
-    const citePage = q.expectedCitations?.[0] ? `Slide/Page ${q.expectedCitations[0]}` : "our primary data table";
-    $("rehearsal-transcript").value =
-      `That ${figure} headline figure comes directly from our evaluated test split and full reference appendix. ` +
-      `I will add an explicit table and methodology footnote on ${citePage} so every reviewer can trace the exact calculation and sample boundary immediately.`;
-  } else {
-    $("rehearsal-transcript").value =
-      `The main limitation of our current implementation is scope coverage across edge-case formatting in scanned documents. ` +
-      `In our next iteration, we will benchmark additional real-world student files and expand automated regression tests while keeping 100% local processing.`;
-  }
-  scoreDelivery(21);
-});
-
-$("btn-dl-anki").addEventListener("click", () => {
-  const csv = buildAnkiCsv(state.report, state.questions);
-  triggerDownload("bisik-prep-anki-deck.csv", csv, "text/csv;charset=utf-8");
-});
-$("btn-dl-md").addEventListener("click", () => {
-  const md = buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`);
-  triggerDownload("bisik-prep-fix-checklist.md", md, "text/markdown;charset=utf-8");
-});
-$("btn-dl-patch")?.addEventListener("click", () => {
-  const md = buildSyncedPatchMarkdown(state.documents, state.appliedPatches, `${state.scenarioTitle} · Synced Slides`);
-  triggerDownload("bisik-prep-synced-slides.md", md, "text/markdown;charset=utf-8");
-});
-$("btn-dl-json")?.addEventListener("click", () => {
-  const json = buildAuditJsonReport(state.report, state.appliedPatches, state.scenarioTitle);
-  triggerDownload("bisik-prep-audit-report.json", json, "application/json;charset=utf-8");
-});
-
-document.querySelectorAll(".btn-copy").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const target = $(btn.dataset.copyTarget);
-    if (!target) return;
-    try {
-      await navigator.clipboard.writeText(target.textContent || "");
-      const old = btn.textContent;
-      btn.textContent = "Copied";
-      showToast("Copied to clipboard");
-      setTimeout(() => { btn.textContent = old; }, 1400);
-    } catch (_) {
-      showToast("Select and copy manually");
-    }
-  });
-});
-
-// Interactive 5-Step Spotlight Guided Tour (works on desktop + mobile bottom sheet)
+// Interactive 5-Step Spotlight Guided Tour (Auto-runs once on first visit, replayable from header Guide)
 function initGuidedTour() {
   const backdrop = $("tour-backdrop");
   const spotlight = $("tour-spotlight");
@@ -1026,32 +1093,32 @@ function initGuidedTour() {
     {
       target: "#studio-intake",
       tab: "audit",
-      title: "Pick a student scenario or upload your files",
-      body: "A real Undergraduate Thesis sample is preloaded so you can try everything right away. You can switch to the Robotics Grant pack or drop 2 to 5 of your own .pptx, .pdf, or .docx files locally."
+      title: "Switch packs or upload your files",
+      body: "A real Undergraduate Thesis sample is preloaded so you can test right away. Switch to Robotics grant, click Upload files, or drag 2 to 5 local .pptx, .pdf, or .docx files anywhere onto the studio."
     },
     {
       target: "#vault-strip",
       tab: "audit",
-      title: "Watch your Slide Readiness Ring",
-      body: "Readiness starts at 46/100 because the sample slide deck disagrees with the thesis report in 3 places. Every mismatch you fix makes this ring climb toward 100/100 in real time."
+      title: "Watch your Readiness Ring climb",
+      body: "Readiness starts at 46/100 because the sample deck disagrees with the thesis report in 3 places. Every mismatch you sync updates this ring live."
     },
     {
-      target: "#contradiction-list",
+      target: "#proof-stage",
       tab: "audit",
-      title: "Compare numbers and click Sync slide",
-      body: "Each card places your draft slide on the left and your verified report on the right. Click Sync slide to patch the slide locally with a live before/after diff and one-click Undo."
+      title: "Inspect side by side and click Sync",
+      body: "Select any issue from the left ledger to compare your slide against the verified report with numbers highlighted in context. Click Sync to patch it locally with one-click Undo."
     },
     {
       target: "#rehearsal-stage",
       tab: "rehearsal",
-      title: "Practice answering tough judge questions",
-      body: "Every flagged conflict automatically becomes a timed oral Q&A drill. Speak aloud or click Insert sample calm answer to see your WPM pace gauge and highlighted filler words."
+      title: "Rehearse tough judge Q&A offline",
+      body: "Every mismatch becomes a timed examiner question. Speak aloud or tap Insert sample calm answer to check your 115-160 WPM pace gauge and highlighted filler words."
     },
     {
       target: "#export-panel-head",
       tab: "export",
-      title: "Export Anki cards and your synced slides",
-      body: "Download ready-to-import Anki flashcards (.csv), a Markdown fix checklist, your Synced Slides (.md), or a JSON audit report. Zero bytes ever leave your device."
+      title: "Export Anki cards and synced slides",
+      body: "Download ready-to-import Anki flashcards (.csv), a Markdown fix checklist, your Synced Slides (.md), or JSON. Zero bytes ever leave your device."
     }
   ];
 
@@ -1060,8 +1127,7 @@ function initGuidedTour() {
 
   const positionSpotlight = () => {
     if (!active) return;
-    const step = steps[idx];
-    const target = document.querySelector(step.target);
+    const target = document.querySelector(steps[idx].target);
     if (!target) return;
     const r = target.getBoundingClientRect();
     const pad = 8;
@@ -1075,14 +1141,11 @@ function initGuidedTour() {
     spotlight.style.width = `${width}px`;
     spotlight.style.height = `${height}px`;
 
-    // On desktop (> 640px), position the coach card intelligently below or above spotlight
     if (window.innerWidth > 640) {
       const cardH = card.offsetHeight || 220;
       const cardW = card.offsetWidth || 380;
       const spaceBelow = window.innerHeight - (top + height);
-      const cardTop = spaceBelow >= cardH + 20
-        ? top + height + 14
-        : Math.max(16, top - cardH - 14);
+      const cardTop = spaceBelow >= cardH + 20 ? top + height + 14 : Math.max(16, top - cardH - 14);
       const cardLeft = Math.max(16, Math.min(window.innerWidth - cardW - 16, left));
       card.style.top = `${cardTop}px`;
       card.style.left = `${cardLeft}px`;
@@ -1126,12 +1189,11 @@ function initGuidedTour() {
     card.classList.add("hidden");
   };
 
-  // Only one Guide trigger lives cleanly in the header; auto-runs once on first visit
   $("btn-nav-tour")?.addEventListener("click", openTour);
   prevBtn?.addEventListener("click", () => { if (idx > 0) { idx -= 1; renderStep(); } });
   nextBtn?.addEventListener("click", () => {
     if (idx < steps.length - 1) { idx += 1; renderStep(); }
-    else { closeTour(); showToast("Tour complete · Click Sync slide on any card to try it"); }
+    else { closeTour(); showToast("Guide complete · Try clicking Sync on the proof sheet"); }
   });
   skipBtn?.addEventListener("click", closeTour);
   closeBtn?.addEventListener("click", closeTour);
@@ -1146,13 +1208,10 @@ function initGuidedTour() {
   window.addEventListener("resize", () => { if (active) positionSpotlight(); }, { passive: true });
   window.addEventListener("scroll", () => { if (active) positionSpotlight(); }, { passive: true });
 
-  // Automatically welcome first-time visitors with the 5-step interactive guide
   const suppressAuto = new URLSearchParams(window.location.search).get("notour") === "1";
   if (!suppressAuto && safeStorageGet("bisik_prep_tour_seen_v1") !== "1") {
     setTimeout(() => {
-      if (!active && safeStorageGet("bisik_prep_tour_seen_v1") !== "1") {
-        openTour();
-      }
+      if (!active && safeStorageGet("bisik_prep_tour_seen_v1") !== "1") openTour();
     }, 680);
   }
 }
@@ -1162,7 +1221,7 @@ function initResilienceAndLifecycle() {
   let lastRecoveryTs = 0;
   const recoverWorkspace = () => {
     const now = Date.now();
-    if (now - lastRecoveryTs < 1500) return; // avoid infinite recovery loop
+    if (now - lastRecoveryTs < 1500) return;
     lastRecoveryTs = now;
     try {
       stopRehearsal(false);
@@ -1171,7 +1230,6 @@ function initResilienceAndLifecycle() {
       runAuditAndRender(fallback, fallbackTitle, state.isCustomUpload && state.originalDocuments.length > 0, false);
       showToast("Recovered cleanly · Workspace is ready");
     } catch (_) {
-      // Absolute last-resort clean reset to sample pack
       const fresh = loadThesisDefenseSample();
       runAuditAndRender(fresh.documents, fresh.title, false, false);
     }
@@ -1185,19 +1243,14 @@ function initResilienceAndLifecycle() {
     ev.preventDefault?.();
     recoverWorkspace();
   });
-
-  // Pause idle CSS motion when tab is backgrounded to keep CPU/battery usage near zero
   document.addEventListener("visibilitychange", () => {
     document.body.classList.toggle("is-bg-tab", document.visibilityState === "hidden");
   });
-
-  // Release mic, AudioContext, and timers cleanly on navigation or tab close
   window.addEventListener("pagehide", () => {
     stopRehearsal(false);
     if (state.scoreRaf) cancelAnimationFrame(state.scoreRaf);
   });
 
-  // Register offline-first Service Worker on HTTPS/localhost for zero-downtime resilience
   if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("./sw.js").catch(() => {});
@@ -1205,7 +1258,121 @@ function initResilienceAndLifecycle() {
   }
 }
 
-// Boot studio immediately with Undergraduate Thesis Defense sample
+// Wire studio UI events
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
+window.addEventListener("resize", () => requestAnimationFrame(updateTabIndicator), { passive: true });
+
+document.querySelectorAll(".lf-btn").forEach((b) => {
+  b.addEventListener("click", () => {
+    state.queueView = b.dataset.queueView;
+    state.selectedQueueIdx = 0;
+    renderEditorialWorkbench();
+  });
+});
+
+$("btn-sample-thesis").addEventListener("click", () => {
+  state.activeSampleKey = "thesis";
+  const pack = loadThesisDefenseSample();
+  runAuditAndRender(pack.documents, pack.title, false);
+  setStatus("");
+  showToast("Loaded Thesis defense pack");
+});
+
+$("btn-sample-robotics").addEventListener("click", () => {
+  state.activeSampleKey = "robotics";
+  const pack = loadCommunityRoboticsSample();
+  runAuditAndRender(pack.documents, pack.title, false);
+  setStatus("");
+  showToast("Loaded Robotics grant pack");
+});
+
+// Full-studio magnetic drag-and-drop
+const studioFrame = $("studio-frame");
+let dragDepth = 0;
+studioFrame?.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  dragDepth += 1;
+  studioFrame.classList.add("is-dragging");
+});
+studioFrame?.addEventListener("dragover", (e) => {
+  e.preventDefault();
+});
+studioFrame?.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) studioFrame.classList.remove("is-dragging");
+});
+studioFrame?.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  studioFrame.classList.remove("is-dragging");
+  handleFileList(e.dataTransfer?.files);
+});
+
+$("file-input").addEventListener("change", (e) => {
+  handleFileList(e.target.files);
+  e.target.value = "";
+});
+
+$("btn-mic").addEventListener("click", startRehearsal);
+$("btn-stop-mic").addEventListener("click", () => stopRehearsal(true));
+$("btn-score-text").addEventListener("click", () => scoreDelivery());
+$("rehearsal-transcript").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault();
+    scoreDelivery();
+  }
+});
+
+$("btn-demo-answer").addEventListener("click", () => {
+  const q = state.questions[state.activeQuestionIdx];
+  if (!q) return;
+  if (q.category === "Contradiction Trap" && q.expectedNumbers?.length >= 2) {
+    $("rehearsal-transcript").value =
+      `Thank you for catching that mismatch. The verified figure from our audited reference report is ${q.expectedNumbers[0]}. ` +
+      `The ${q.expectedNumbers[1]} listed on the slide came from an earlier draft, and I will update the deck before final submission so every number aligns cleanly.`;
+  } else if (q.category === "Evidence Verification" && q.expectedNumbers?.length >= 1) {
+    const citePage = q.expectedCitations?.[0] ? `Slide/Page ${q.expectedCitations[0]}` : "our primary data table";
+    $("rehearsal-transcript").value =
+      `That ${q.expectedNumbers[0]} headline figure comes directly from our evaluated test split and full reference appendix. ` +
+      `I will add an explicit table and methodology footnote on ${citePage} so every reviewer can trace the exact calculation and sample boundary immediately.`;
+  } else {
+    $("rehearsal-transcript").value =
+      `The main limitation of our current implementation is scope coverage across edge-case formatting in scanned documents. ` +
+      `In our next iteration, we will benchmark additional real-world student files and expand automated regression tests while keeping 100% local processing.`;
+  }
+  scoreDelivery(21);
+});
+
+$("btn-dl-anki").addEventListener("click", () => {
+  triggerDownload("bisik-prep-anki-deck.csv", buildAnkiCsv(state.report, state.questions), "text/csv;charset=utf-8");
+});
+$("btn-dl-md").addEventListener("click", () => {
+  triggerDownload("bisik-prep-fix-checklist.md", buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`), "text/markdown;charset=utf-8");
+});
+$("btn-dl-patch")?.addEventListener("click", () => {
+  triggerDownload("bisik-prep-synced-slides.md", buildSyncedPatchMarkdown(state.documents, state.appliedPatches, `${state.scenarioTitle} · Synced Slides`), "text/markdown;charset=utf-8");
+});
+$("btn-dl-json")?.addEventListener("click", () => {
+  triggerDownload("bisik-prep-audit-report.json", buildAuditJsonReport(state.report, state.appliedPatches, state.scenarioTitle), "application/json;charset=utf-8");
+});
+
+document.querySelectorAll(".btn-copy").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const target = $(btn.dataset.copyTarget);
+    if (!target) return;
+    try {
+      await navigator.clipboard.writeText(target.textContent || "");
+      const old = btn.textContent;
+      btn.textContent = "Copied";
+      showToast("Copied to clipboard");
+      setTimeout(() => { btn.textContent = old; }, 1400);
+    } catch (_) {
+      showToast("Select and copy manually");
+    }
+  });
+});
+
+// Boot studio immediately
 initResilienceAndLifecycle();
 initHeroStudio();
 initScrollChoreography();

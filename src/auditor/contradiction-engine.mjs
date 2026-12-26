@@ -1,5 +1,5 @@
 /**
- * Bisik Prep — Deterministic Cross-Document Contradiction Auditor
+ * Bisik Prep: Deterministic Cross-Document Contradiction Auditor
  * Engineered from scratch for Cosmo Hacks 2026 (Tech for Student & Community Life).
  *
  * Scans multiple local student files (thesis PDF, slide deck, engineering notebook,
@@ -92,9 +92,9 @@ function extractContextKeywords(sentenceLower) {
 function detectPrimaryMetricDomain(sentenceLower, tokenStart, tokenEnd) {
   let best = null;
   let bestDist = Infinity;
-  // Tight local window around the numeric token (34 chars before, 22 chars after)
+  // Tight local window around the numeric token (34 chars before, 30 chars after to cover modifiers like "held-out student samples")
   const wStart = Math.max(0, tokenStart - 34);
-  const wEnd = Math.min(sentenceLower.length, tokenEnd + 22);
+  const wEnd = Math.min(sentenceLower.length, tokenEnd + 30);
   const win = sentenceLower.slice(wStart, wEnd);
   const relStart = tokenStart - wStart;
   const relEnd = tokenEnd - wStart;
@@ -287,7 +287,10 @@ export function auditDocumentsForContradictions(documents) {
 
         const metricTitle =
           METRIC_DOMAINS.find((d) => d.id === sharedDomains[0])?.label ||
-          `${sharedKw.slice(0, 2).join(" ")} (${a.unit})`;
+          sharedKw
+            .slice(0, 2)
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+            .join(" ");
 
         contradictions.push({
           id: `conflict_${contradictions.length + 1}`,
