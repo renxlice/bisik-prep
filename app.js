@@ -38,17 +38,20 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+let toastTimer = null;
 function showToast(msg) {
   const shelf = $("toast-shelf");
   if (!shelf) return;
+  if (toastTimer) clearTimeout(toastTimer);
+  shelf.innerHTML = "";
   const item = document.createElement("div");
   item.className = "toast-item";
   item.textContent = msg;
   shelf.appendChild(item);
-  setTimeout(() => {
+  toastTimer = setTimeout(() => {
     item.classList.add("is-out");
     setTimeout(() => item.remove(), 220);
-  }, 2600);
+  }, 2400);
 }
 
 function setStatus(msg, isError = false) {
