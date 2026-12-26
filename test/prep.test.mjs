@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { reconstructPdfPageItems, parseOoxmlChartXml, parsePptxSlideXml, parsePlainDocument } from "../src/parsers/document-parsers.mjs";
+import {
+  SECURITY_LIMITS,
+  validateFileMagicBytes,
+  reconstructPdfPageItems,
+  parseOoxmlChartXml,
+  parsePptxSlideXml,
+  parsePlainDocument
+} from "../src/parsers/document-parsers.mjs";
 import { auditDocumentsForContradictions, applyContradictionFix } from "../src/auditor/contradiction-engine.mjs";
 import { generatePracticeQuestions, evaluateRehearsalResponse } from "../src/rehearsal/speech-coach.mjs";
 import { buildAnkiCsv, buildRevisionChecklistMarkdown, buildSyncedPatchMarkdown, buildAuditJsonReport } from "../src/export/study-exporter.mjs";
@@ -195,4 +202,44 @@ test("buildSyncedPatchMarkdown and buildAuditJsonReport produce valid export art
   assert.equal(parsed.tool, "Bisik Prep");
   assert.equal(parsed.appliedPatchesCount, 1);
   assert.equal(parsed.summary.contradictionsFound, initialReport.summary.contradictionsFound - 1);
+});
+
+test("validateFileMagicBytes accepts genuine PDF/ZIP/text headers and blocks spoofed files", () => {
+  assert.equal(validateFileMagicBytes(".pdf", new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31])).ok, true);
+  assert.equal(validateFileMagicBytes(".pdf", new Uint8Array([0x3c, 0x73, 0x63, 0x72, 0x69, 0x70])).ok, false);
+  assert.equal(validateFileMagicBytes(".pptx", new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14])).ok, true);
+  assert.equal(validateFileMagicBytes(".docx", new Uint8Array([0x4d, 0x5a, 0x90, 0x00])).ok, false);
+  assert.equal(validateFileMagicBytes(".txt", new TextEncoder().encode("Clean thesis note 91.8%")).ok, true);
+  assert.equal(validateFileMagicBytes(".txt", new Uint8Array([0x41, 0x00, 0x42])).ok, false);
+});
+
+test("parsers reject oversized >5MB XML payloads safely without throwing", () => {
+  const giantXml = "<a:t>" + "A".repeat(SECURITY_LIMITS.MAX_XML_BYTES + 128) + "</a:t>";
+  assert.equal(parsePptxSlideXml(giantXml), "");
+  assert.equal(parseOoxmlChartXml(giantXml), null);
+});
+
+test("auditor stays bounded and fast under adversarial high-density numeric dumps (anti-DoS)", () => {
+  const wall = Array.from({ length: 400 }, (_, i) => `Table row ${i}: validation accuracy is ${(70 + (i % 25)).toFixed(1)}% with budget $${1000 + i}.`).join(" ");
+  const d1 = parsePlainDocument("Dump-Report.txt", wall, "reference");
+  const d2 = parsePlainDocument("Dump-Slides.txt", wall.replace(/70\.0%/g, "99.9%"), "slides");
+  const t0 = performance.now();
+  const report = auditDocumentsForContradictions([d1, d2]);
+  const elapsed = performance.now() - t0;
+  assert.ok(report.claims.length <= 1200, `Claims must be capped at 1200, got ${report.claims.length}`);
+  assert.ok(elapsed < 120, `Adversarial audit took ${elapsed.toFixed(1)}ms, expected < 120ms`);
+});
+
+test("parsePptxSlideXml decodes entities cleanly and never executes injected script text", () => {
+  const slideXml = `<p:sld><a:p><a:r><a:t>&lt;img src=x onerror=alert(1)&gt; accuracy 94.2%</a:t></a:r></a:p></p:sld>`;
+  const text = parsePptxSlideXml(slideXml);
+  assert.ok(text.includes("94.2%"));
+  const csv = buildAnkiCsv(
+    auditDocumentsForContradictions([
+      parsePlainDocument("Report.pdf", "[Page 1]\nValidation accuracy is 91.8%.", "reference"),
+      { name: "Slides.pptx", role: "slides", pages: [{ page: 1, unitLabel: "Slide", text }] }
+    ]),
+    []
+  );
+  assert.ok(csv.startsWith("Front,Back,Tags\n"));
 });

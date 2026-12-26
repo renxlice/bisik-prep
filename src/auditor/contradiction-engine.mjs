@@ -67,11 +67,17 @@ function parseNumericToken(raw) {
   return { raw: s, value, unit };
 }
 
+// Bounded runtime caps to prevent ReDoS or O(N^2) CPU spikes on adversarial inputs
+const MAX_SENTENCE_CHARS = 600;
+const MAX_CLAIMS_TOTAL = 1200;
+const MAX_SIG_CLAIMS = 200;
+
 function splitSentences(text) {
   return String(text || "")
+    .slice(0, 60000)
     .replace(/\n+/g, ". ")
     .split(/(?<=[.!?])\s+|\s*\|\s*(?=[A-Z])/)
-    .map((s) => s.trim())
+    .map((s) => s.trim().slice(0, MAX_SENTENCE_CHARS))
     .filter((s) => s.length >= 12);
 }
 
@@ -135,13 +141,15 @@ function isNonMetricReferenceNumber(sentence, matchIndex, rawToken) {
  */
 export function extractQuantitativeClaims(documents) {
   const claims = [];
-  for (const doc of documents) {
+  for (const doc of documents || []) {
     for (const pg of doc.pages || []) {
       const sentences = splitSentences(pg.text);
       for (const sentence of sentences) {
+        if (claims.length >= MAX_CLAIMS_TOTAL) return claims;
         let m;
         NUM_CLAIM_RE.lastIndex = 0;
         while ((m = NUM_CLAIM_RE.exec(sentence)) !== null) {
+          if (claims.length >= MAX_CLAIMS_TOTAL) return claims;
           const raw = m[1];
           if (isNonMetricReferenceNumber(sentence, m.index, raw)) continue;
           const parsed = parseNumericToken(raw);
@@ -183,9 +191,12 @@ export function extractQuantitativeClaims(documents) {
   return claims;
 }
 
-function keywordOverlap(a, b) {
-  const setB = new Set(b);
-  return a.filter((w) => setB.has(w));
+function keywordOverlap(a, bSet) {
+  const out = [];
+  for (let i = 0; i < a.length; i++) {
+    if (bSet.has(a[i])) out.push(a[i]);
+  }
+  return out;
 }
 
 function isIntentionalComparison(claimA, claimB) {
@@ -221,79 +232,98 @@ export function auditDocumentsForContradictions(documents) {
   const claims = extractQuantitativeClaims(documents);
   const contradictions = [];
   const seenPairs = new Set();
+  const MAX_CONTRADICTIONS = 60;
 
-  for (let i = 0; i < claims.length; i++) {
-    for (let j = i + 1; j < claims.length; j++) {
-      const a = claims[i];
-      const b = claims[j];
+  // Group claims by unit first + pre-index keyword Sets once (eliminates O(N^2) Set allocations)
+  const byUnit = new Map();
+  for (const c of claims) {
+    c._kwSet = new Set(c.keywords);
+    let bucket = byUnit.get(c.unit);
+    if (!bucket) {
+      bucket = [];
+      byUnit.set(c.unit, bucket);
+    }
+    bucket.push(c);
+  }
 
-      // Compare across DIFFERENT documents (primary defense risk: slides vs. thesis/notebook)
-      if (a.docName === b.docName) continue;
-      if (a.unit !== b.unit) continue;
+  for (const bucket of byUnit.values()) {
+    if (contradictions.length >= MAX_CONTRADICTIONS) break;
+    for (let i = 0; i < bucket.length && contradictions.length < MAX_CONTRADICTIONS; i++) {
+      const a = bucket[i];
+      for (let j = i + 1; j < bucket.length && contradictions.length < MAX_CONTRADICTIONS; j++) {
+        const b = bucket[j];
 
-      // Exact same value is consistent, not a contradiction
-      if (Math.abs(a.value - b.value) < 1e-6) continue;
+        // Compare across DIFFERENT documents (primary defense risk: slides vs. thesis/notebook)
+        if (a.docName === b.docName) continue;
 
-      // Must share either a recognized metric domain OR strong keyword context overlap (>= 2 shared domain terms)
-      const sharedDomains = a.domains.filter((d) => b.domains.includes(d));
-      const sharedKw = keywordOverlap(a.keywords, b.keywords);
-      if (sharedDomains.length === 0 && sharedKw.length < 2) continue;
+        // Exact same value is consistent, not a contradiction
+        if (Math.abs(a.value - b.value) < 1e-6) continue;
 
-      // Filter out trivial scale mismatch (e.g., 5 samples vs 1,420 samples when one is a fold count)
-      const ratio = Math.max(a.value, b.value) / Math.max(0.0001, Math.min(a.value, b.value));
-      if (ratio > 10 && sharedDomains.length === 0) continue;
-      if (isIntentionalComparison(a, b)) continue;
+        // Must share either a recognized metric domain OR strong keyword context overlap (>= 2 shared domain terms)
+        const sharedDomains = a.domains.filter((d) => b.domains.includes(d));
+        const sharedKw = sharedDomains.length > 0 ? [] : keywordOverlap(a.keywords, b._kwSet);
+        if (sharedDomains.length === 0 && sharedKw.length < 2) continue;
 
-      // Deduplicate by (primary metric, sorted value pair)
-      const domainKey = sharedDomains[0] || sharedKw.slice(0, 2).sort().join("_");
-      const pairKey = [domainKey, ...[a.rawValue, b.rawValue].sort()].join("::");
-      if (seenPairs.has(pairKey)) continue;
-      seenPairs.add(pairKey);
+        // Filter out trivial scale mismatch (e.g., 5 samples vs 1,420 samples when one is a fold count)
+        const ratio = Math.max(a.value, b.value) / Math.max(0.0001, Math.min(a.value, b.value));
+        if (ratio > 10 && sharedDomains.length === 0) continue;
+        if (isIntentionalComparison(a, b)) continue;
 
-      const deltaAbs = Math.abs(a.value - b.value);
-      const deltaPct = (deltaAbs / Math.max(0.0001, Math.max(a.value, b.value))) * 100;
-      const severity = deltaPct >= 5 || a.unit === "percent" || a.unit === "usd" || a.unit === "idr" ? "high" : "medium";
+        // Deduplicate by (primary metric, sorted value pair)
+        const domainKey = sharedDomains[0] || sharedKw.slice(0, 2).sort().join("_");
+        const pairKey = [domainKey, ...[a.rawValue, b.rawValue].sort()].join("::");
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
 
-      // Prefer the thesis / notebook / report over slides as likely authoritative source
-      const aIsSlide = a.docRole === "slides" || /slide|deck|pitch/i.test(a.docName);
-      const bIsSlide = b.docRole === "slides" || /slide|deck|pitch/i.test(b.docName);
-      const draftClaim = aIsSlide && !bIsSlide ? a : bIsSlide && !aIsSlide ? b : a;
-      const primaryClaim = draftClaim === a ? b : a;
+        const deltaAbs = Math.abs(a.value - b.value);
+        const deltaPct = (deltaAbs / Math.max(0.0001, Math.max(a.value, b.value))) * 100;
+        const severity = deltaPct >= 5 || a.unit === "percent" || a.unit === "usd" || a.unit === "idr" ? "high" : "medium";
 
-      const metricTitle =
-        METRIC_DOMAINS.find((d) => d.id === sharedDomains[0])?.label ||
-        `${sharedKw.slice(0, 2).join(" ")} (${a.unit})`;
+        // Prefer the thesis / notebook / report over slides as likely authoritative source
+        const aIsSlide = a.docRole === "slides" || /slide|deck|pitch/i.test(a.docName);
+        const bIsSlide = b.docRole === "slides" || /slide|deck|pitch/i.test(b.docName);
+        const draftClaim = aIsSlide && !bIsSlide ? a : bIsSlide && !aIsSlide ? b : a;
+        const primaryClaim = draftClaim === a ? b : a;
 
-      contradictions.push({
-        id: `conflict_${contradictions.length + 1}`,
-        kind: "numeric",
-        severity,
-        metric: metricTitle,
-        unit: a.unit,
-        deltaFormatted:
-          a.unit === "percent"
-            ? `${deltaAbs.toFixed(1)} percentage points`
-            : a.unit === "usd"
-              ? `$${Math.round(deltaAbs).toLocaleString("en-US")}`
-              : a.unit === "idr"
-                ? `Rp ${Math.round(deltaAbs).toLocaleString("en-US")}`
-                : a.unit === "ratio"
-                  ? deltaAbs.toFixed(3)
-                  : `${deltaAbs.toFixed(deltaAbs % 1 === 0 ? 0 : 2)} (${deltaPct.toFixed(1)}%)`,
-        claimA: draftClaim,
-        claimB: primaryClaim,
-        sharedKeywords: sharedKw.slice(0, 5),
-        recommendedAction: `Verify whether ${primaryClaim.rawValue} in ${primaryClaim.location} is the audited figure, and update ${draftClaim.location} (currently ${draftClaim.rawValue}) before presenting.`
-      });
+        const metricTitle =
+          METRIC_DOMAINS.find((d) => d.id === sharedDomains[0])?.label ||
+          `${sharedKw.slice(0, 2).join(" ")} (${a.unit})`;
+
+        contradictions.push({
+          id: `conflict_${contradictions.length + 1}`,
+          kind: "numeric",
+          severity,
+          metric: metricTitle,
+          unit: a.unit,
+          deltaFormatted:
+            a.unit === "percent"
+              ? `${deltaAbs.toFixed(1)} percentage points`
+              : a.unit === "usd"
+                ? `$${Math.round(deltaAbs).toLocaleString("en-US")}`
+                : a.unit === "idr"
+                  ? `Rp ${Math.round(deltaAbs).toLocaleString("en-US")}`
+                  : a.unit === "ratio"
+                    ? deltaAbs.toFixed(3)
+                    : `${deltaAbs.toFixed(deltaAbs % 1 === 0 ? 0 : 2)} (${deltaPct.toFixed(1)}%)`,
+          claimA: draftClaim,
+          claimB: primaryClaim,
+          sharedKeywords: (sharedKw.length > 0 ? sharedKw : keywordOverlap(a.keywords, b._kwSet)).slice(0, 5),
+          recommendedAction: `Verify whether ${primaryClaim.rawValue} in ${primaryClaim.location} is the audited figure, and update ${draftClaim.location} (currently ${draftClaim.rawValue}) before presenting.`
+        });
+      }
     }
   }
+  for (const c of claims) delete c._kwSet;
 
   // Second pass: statistical significance & polarity contradictions across documents
   // (e.g., slide claims "statistically significant (p < 0.05)" while report states "not statistically significant (p = 0.18)")
   const sigClaims = [];
-  for (const doc of documents) {
+  for (const doc of documents || []) {
+    if (sigClaims.length >= MAX_SIG_CLAIMS) break;
     for (const pg of doc.pages || []) {
+      if (sigClaims.length >= MAX_SIG_CLAIMS) break;
       for (const sentence of splitSentences(pg.text)) {
+        if (sigClaims.length >= MAX_SIG_CLAIMS) break;
         const low = sentence.toLowerCase();
         const isNotSig =
           /\b(?:not\s+statistically\s+significant|no\s+statistically\s+significant|not\s+significant\s+at|statistically\s+insignificant|tidak\s+signifikan)\b/i.test(low) ||

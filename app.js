@@ -1,4 +1,11 @@
-import { reconstructPdfPageItems, parseOoxmlChartXml, parsePptxSlideXml, parsePlainDocument } from "./src/parsers/document-parsers.mjs";
+import {
+  SECURITY_LIMITS,
+  validateFileMagicBytes,
+  reconstructPdfPageItems,
+  parseOoxmlChartXml,
+  parsePptxSlideXml,
+  parsePlainDocument
+} from "./src/parsers/document-parsers.mjs";
 import { auditDocumentsForContradictions, applyContradictionFix } from "./src/auditor/contradiction-engine.mjs";
 import { generatePracticeQuestions, evaluateRehearsalResponse } from "./src/rehearsal/speech-coach.mjs";
 import { buildAnkiCsv, buildRevisionChecklistMarkdown, buildSyncedPatchMarkdown, buildAuditJsonReport } from "./src/export/study-exporter.mjs";
@@ -35,7 +42,15 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeStorageGet(key) {
+  try { return window.localStorage.getItem(key); } catch (_) { return null; }
+}
+function safeStorageSet(key, val) {
+  try { window.localStorage.setItem(key, val); } catch (_) {}
 }
 
 let toastTimer = null;
@@ -589,78 +604,134 @@ function switchTab(tabName) {
   requestAnimationFrame(updateTabIndicator);
 }
 
-// Local browser file parsing for real student uploads (.pptx, .pdf, .docx, .txt, .md)
+// Self-healing PDF.js loader with automatic CDN failover & retry-on-error (never caches a rejected promise)
 let pdfjsPromise = null;
+const PDFJS_SOURCES = [
+  {
+    lib: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.min.mjs",
+    worker: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.worker.min.mjs"
+  },
+  {
+    lib: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs",
+    worker: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs"
+  }
+];
+
 async function ensurePdfJs() {
   if (!pdfjsPromise) {
-    pdfjsPromise = import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.min.mjs").then((lib) => {
-      lib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.worker.min.mjs";
-      return lib;
-    });
+    pdfjsPromise = (async () => {
+      let lastErr = null;
+      for (const src of PDFJS_SOURCES) {
+        try {
+          const lib = await import(src.lib);
+          lib.GlobalWorkerOptions.workerSrc = src.worker;
+          return lib;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      pdfjsPromise = null; // Self-heal: allow clean retry once network returns
+      throw lastErr || new Error("PDF parser could not load while offline. Try .pptx, .docx, .md, or .txt, or retry when back online.");
+    })();
   }
   return pdfjsPromise;
 }
 
-async function parseUploadedFile(file) {
-  const name = file.name;
-  const low = name.toLowerCase();
-  const role = /slide|deck|pitch/i.test(name) ? "slides" : "reference";
+async function readZipEntryBounded(zipFile, runningBytes) {
+  const est = zipFile?._data?.uncompressedSize;
+  if (Number.isFinite(est) && runningBytes.total + est > SECURITY_LIMITS.MAX_DECOMPRESSED_BYTES) {
+    throw new Error("Archive exceeds safe 35 MB uncompressed size limit (ZIP-bomb protection).");
+  }
+  const text = await zipFile.async("string");
+  runningBytes.total += text.length;
+  if (runningBytes.total > SECURITY_LIMITS.MAX_DECOMPRESSED_BYTES) {
+    throw new Error("Archive exceeds safe 35 MB uncompressed size limit (ZIP-bomb protection).");
+  }
+  return text;
+}
 
-  if (low.endsWith(".txt") || low.endsWith(".md")) {
-    const text = await file.text();
+async function parseUploadedFile(file) {
+  const name = String(file?.name || "untitled").replace(/[\r\n\t\0]/g, "").slice(0, 140);
+  const low = name.toLowerCase();
+  const extMatch = low.match(/\.(pptx|pdf|docx|txt|md)$/);
+  if (!extMatch) {
+    throw new Error(`Unsupported file type: ${name}. Supported formats: .pptx, .pdf, .docx, .md, .txt.`);
+  }
+  const ext = `.${extMatch[1]}`;
+  if (file.size > SECURITY_LIMITS.MAX_FILE_BYTES) {
+    throw new Error(`${name} exceeds the safe 20 MB per-file local processing limit.`);
+  }
+
+  const buf = await file.arrayBuffer();
+  const magic = validateFileMagicBytes(ext, new Uint8Array(buf));
+  if (!magic.ok) {
+    throw new Error(`${name}: ${magic.reason}`);
+  }
+
+  const role = ext === ".pptx" || /slide|deck|pitch/i.test(name) ? "slides" : "reference";
+
+  if (ext === ".txt" || ext === ".md") {
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
     return parsePlainDocument(name, text, role);
   }
 
-  if (low.endsWith(".pdf")) {
+  if (ext === ".pdf") {
     const pdfjs = await ensurePdfJs();
-    const buf = await file.arrayBuffer();
     const pdf = await pdfjs.getDocument({ data: buf, isEvalSupported: false }).promise;
+    const total = Math.min(pdf.numPages, SECURITY_LIMITS.MAX_PDF_PAGES);
     const pages = [];
-    for (let p = 1; p <= pdf.numPages; p++) {
+    for (let p = 1; p <= total; p++) {
       const page = await pdf.getPage(p);
       const tc = await page.getTextContent();
-      const text = reconstructPdfPageItems(tc.items);
+      const text = reconstructPdfPageItems(tc.items).slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS);
       if (text) pages.push({ page: p, unitLabel: role === "slides" ? "Slide" : "Page", text });
     }
     return { name, role, pages };
   }
 
-  if (low.endsWith(".pptx")) {
-    if (!window.JSZip) throw new Error("JSZip not loaded yet; retry in a moment.");
-    const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+  if (ext === ".pptx") {
+    if (!window.JSZip) throw new Error("Local archive parser is still loading; retry in a moment.");
+    const zip = await window.JSZip.loadAsync(buf);
+    const runningBytes = { total: 0 };
     const slideEntries = Object.keys(zip.files)
       .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
-      .sort((a, b) => Number(a.match(/slide(\d+)/i)[1]) - Number(b.match(/slide(\d+)/i)[1]));
+      .sort((a, b) => Number(a.match(/slide(\d+)/i)[1]) - Number(b.match(/slide(\d+)/i)[1]))
+      .slice(0, SECURITY_LIMITS.MAX_PPTX_SLIDES);
     if (slideEntries.length === 0) throw new Error(`${name} is not a valid .pptx deck.`);
 
     const pages = [];
     for (const entryPath of slideEntries) {
       const slideNum = Number(entryPath.match(/slide(\d+)/i)[1]);
-      const slideXml = await zip.file(entryPath).async("string");
-      const text = parsePptxSlideXml(slideXml);
+      const slideXml = await readZipEntryBounded(zip.file(entryPath), runningBytes);
+      const text = parsePptxSlideXml(slideXml).slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS);
       if (text) pages.push({ page: slideNum, unitLabel: "Slide", text });
     }
     const chartEntries = Object.keys(zip.files)
       .filter((k) => /^ppt\/charts\/chart\d+\.xml$/i.test(k))
-      .sort((a, b) => Number(a.match(/chart(\d+)/i)[1]) - Number(b.match(/chart(\d+)/i)[1]));
+      .sort((a, b) => Number(a.match(/chart(\d+)/i)[1]) - Number(b.match(/chart(\d+)/i)[1]))
+      .slice(0, SECURITY_LIMITS.MAX_CHART_FILES);
     for (let i = 0; i < chartEntries.length; i++) {
-      const cXml = await zip.file(chartEntries[i]).async("string");
+      const cXml = await readZipEntryBounded(zip.file(chartEntries[i]), runningBytes);
       const parsed = parseOoxmlChartXml(cXml, `Slide Chart ${i + 1}`);
       if (parsed) {
-        pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text });
+        pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
       }
     }
     return { name, role: "slides", pages };
   }
 
-  if (low.endsWith(".docx")) {
-    if (!window.JSZip) throw new Error("JSZip not loaded yet; retry in a moment.");
-    const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+  if (ext === ".docx") {
+    if (!window.JSZip) throw new Error("Local archive parser is still loading; retry in a moment.");
+    const zip = await window.JSZip.loadAsync(buf);
+    const runningBytes = { total: 0 };
     const docXml = zip.file("word/document.xml");
     if (!docXml) throw new Error(`${name} is not a valid .docx archive.`);
-    const xmlStr = await docXml.async("string");
+    const xmlStr = await readZipEntryBounded(docXml, runningBytes);
     const parser = new DOMParser();
     const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
+    if (xmlDoc.getElementsByTagName("parsererror").length > 0) {
+      throw new Error(`${name} contains malformed XML and could not be parsed safely.`);
+    }
     const pNodes = Array.from(xmlDoc.getElementsByTagName("w:p"));
     const bodyText = pNodes
       .map((p) => Array.from(p.getElementsByTagName("w:t")).map((t) => t.textContent || "").join(""))
@@ -668,12 +739,14 @@ async function parseUploadedFile(file) {
       .join("\n");
 
     const pages = parsePlainDocument(name, bodyText, role).pages;
-    const chartEntries = Object.keys(zip.files).filter((k) => /^word\/charts\/chart\d+\.xml$/i.test(k));
+    const chartEntries = Object.keys(zip.files)
+      .filter((k) => /^word\/charts\/chart\d+\.xml$/i.test(k))
+      .slice(0, SECURITY_LIMITS.MAX_CHART_FILES);
     for (let i = 0; i < chartEntries.length; i++) {
-      const cXml = await zip.file(chartEntries[i]).async("string");
+      const cXml = await readZipEntryBounded(zip.file(chartEntries[i]), runningBytes);
       const parsed = parseOoxmlChartXml(cXml, `Chart ${i + 1}`);
       if (parsed) {
-        pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text });
+        pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
       }
     }
     return { name, role, pages };
@@ -1047,18 +1120,18 @@ function initGuidedTour() {
 
   const closeTour = () => {
     active = false;
+    safeStorageSet("bisik_prep_tour_seen_v1", "1");
     backdrop?.classList.add("hidden");
     spotlight.classList.add("hidden");
     card.classList.add("hidden");
   };
 
-  ["btn-nav-tour", "btn-mobile-tour", "btn-hero-tour", "btn-steps-tour", "btn-studio-tour"].forEach((id) => {
-    $(id)?.addEventListener("click", openTour);
-  });
+  // Only one Guide trigger lives cleanly in the header; auto-runs once on first visit
+  $("btn-nav-tour")?.addEventListener("click", openTour);
   prevBtn?.addEventListener("click", () => { if (idx > 0) { idx -= 1; renderStep(); } });
   nextBtn?.addEventListener("click", () => {
     if (idx < steps.length - 1) { idx += 1; renderStep(); }
-    else { closeTour(); showToast("Tour complete · Try clicking Sync slide below"); }
+    else { closeTour(); showToast("Tour complete · Click Sync slide on any card to try it"); }
   });
   skipBtn?.addEventListener("click", closeTour);
   closeBtn?.addEventListener("click", closeTour);
@@ -1073,12 +1146,67 @@ function initGuidedTour() {
   window.addEventListener("resize", () => { if (active) positionSpotlight(); }, { passive: true });
   window.addEventListener("scroll", () => { if (active) positionSpotlight(); }, { passive: true });
 
-  $("btn-dismiss-banner")?.addEventListener("click", () => {
-    $("beginner-banner")?.classList.add("hidden");
+  // Automatically welcome first-time visitors with the 5-step interactive guide
+  const suppressAuto = new URLSearchParams(window.location.search).get("notour") === "1";
+  if (!suppressAuto && safeStorageGet("bisik_prep_tour_seen_v1") !== "1") {
+    setTimeout(() => {
+      if (!active && safeStorageGet("bisik_prep_tour_seen_v1") !== "1") {
+        openTour();
+      }
+    }, 680);
+  }
+}
+
+// Self-healing runtime watchdog, resource lifecycle cleanup, and offline Service Worker
+function initResilienceAndLifecycle() {
+  let lastRecoveryTs = 0;
+  const recoverWorkspace = () => {
+    const now = Date.now();
+    if (now - lastRecoveryTs < 1500) return; // avoid infinite recovery loop
+    lastRecoveryTs = now;
+    try {
+      stopRehearsal(false);
+      const fallback = state.originalDocuments.length > 0 ? state.originalDocuments : loadThesisDefenseSample().documents;
+      const fallbackTitle = state.scenarioTitle || loadThesisDefenseSample().title;
+      runAuditAndRender(fallback, fallbackTitle, state.isCustomUpload && state.originalDocuments.length > 0, false);
+      showToast("Recovered cleanly · Workspace is ready");
+    } catch (_) {
+      // Absolute last-resort clean reset to sample pack
+      const fresh = loadThesisDefenseSample();
+      runAuditAndRender(fresh.documents, fresh.title, false, false);
+    }
+  };
+
+  window.addEventListener("error", (ev) => {
+    if (ev?.message && /ResizeObserver/i.test(ev.message)) return;
+    recoverWorkspace();
   });
+  window.addEventListener("unhandledrejection", (ev) => {
+    ev.preventDefault?.();
+    recoverWorkspace();
+  });
+
+  // Pause idle CSS motion when tab is backgrounded to keep CPU/battery usage near zero
+  document.addEventListener("visibilitychange", () => {
+    document.body.classList.toggle("is-bg-tab", document.visibilityState === "hidden");
+  });
+
+  // Release mic, AudioContext, and timers cleanly on navigation or tab close
+  window.addEventListener("pagehide", () => {
+    stopRehearsal(false);
+    if (state.scoreRaf) cancelAnimationFrame(state.scoreRaf);
+  });
+
+  // Register offline-first Service Worker on HTTPS/localhost for zero-downtime resilience
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    });
+  }
 }
 
 // Boot studio immediately with Undergraduate Thesis Defense sample
+initResilienceAndLifecycle();
 initHeroStudio();
 initScrollChoreography();
 initGuidedTour();

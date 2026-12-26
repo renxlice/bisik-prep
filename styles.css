@@ -281,8 +281,7 @@ h1, h2, h3 {
   align-items: center;
   background: rgba(247, 244, 236, 0.96);
 }
-.mobile-quicknav a,
-.mq-tour-btn {
+.mobile-quicknav a {
   font-family: var(--sans);
   font-size: 12.5px;
   font-weight: 500;
@@ -290,14 +289,7 @@ h1, h2, h3 {
   text-decoration: none;
   padding: 5px 8px;
   border-radius: 6px;
-  background: transparent;
-  border: none;
-  cursor: pointer;
   white-space: nowrap;
-}
-.mq-tour-btn {
-  color: var(--accent);
-  background: var(--accent-soft);
 }
 
 /* Tactile Buttons (4px scale, 10px control radius, smooth micro-feedback) */
@@ -810,43 +802,6 @@ h1, h2, h3 {
   padding: 24px;
   box-shadow: 0 12px 36px rgba(26, 22, 19, 0.06);
 }
-
-/* Beginner welcome banner inside studio */
-.beginner-banner {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 12px 16px;
-  margin-bottom: 20px;
-  border-radius: 12px;
-  background: var(--paper);
-  border: 1px solid var(--border-strong);
-}
-.beginner-banner.hidden { display: none; }
-.bb-left {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: 13.5px;
-  color: var(--ink-2);
-  flex: 1 1 280px;
-}
-.bb-left .ic { color: var(--accent); margin-top: 2px; }
-.bb-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.bb-close {
-  width: 30px;
-  height: 30px;
-  border-radius: 6px;
-  border: none;
-  background: transparent;
-  color: var(--ink-muted);
-  font-size: 20px;
-  line-height: 1;
-  cursor: pointer;
-}
-.bb-close:hover { background: var(--paper-well); color: var(--ink); }
 
 .studio-intake {
   display: grid;
@@ -1735,14 +1690,21 @@ h1, h2, h3 {
   .desk-connector { transform: rotate(90deg); height: 22px; }
 }
 
+/* Pause ambient animations when tab is hidden to conserve battery & GPU */
+body.is-bg-tab .marquee-track,
+body.is-bg-tab .desk-float-rig,
+body.is-bg-tab .kawung-orbit {
+  animation-play-state: paused !important;
+}
+
 @media (max-width: 640px) {
   .container { padding: 0 14px; }
-  .topbar-inner { height: 56px; gap: 8px; }
-  .privacy-note,
-  #btn-nav-tour { display: none; }
-  .brand-word { font-size: 22px; }
+  .topbar-inner { height: 56px; gap: 6px; }
+  .privacy-note { display: none; }
+  .brand-word { font-size: 21px; }
   .brand-sub { font-size: 11px; padding: 2px 6px; }
-  .btn-nav { padding: 6px 12px; font-size: 12.5px; }
+  .topbar-meta { gap: 6px; }
+  .btn-nav { padding: 5px 10px; font-size: 12px; min-height: 34px; gap: 5px; }
 
   .hero-inset-wrap { padding: 14px 0 18px; }
   .hero-inset { padding: 22px 16px 18px; border-radius: 16px; }
@@ -1763,8 +1725,6 @@ h1, h2, h3 {
   .journey-step { padding: 16px 18px; }
 
   .studio-frame { padding: 14px; border-radius: 16px; }
-  .beginner-banner { padding: 12px; }
-  .bb-actions { width: 100%; justify-content: space-between; }
 
   .sample-btns { flex-direction: column; }
   .sample-btns .btn { width: 100%; justify-content: flex-start; text-align: left; }
@@ -1825,10 +1785,12 @@ h1, h2, h3 {
 
 @media (max-width: 360px) {
   .container { padding: 0 10px; }
+  .brand-sub { display: none; }
+  .btn-nav { padding: 5px 8px; font-size: 11.5px; }
   .hero-copy h1 { font-size: 30px; }
   .export-btns { grid-template-columns: 1fr; }
   .mobile-quicknav { padding: 6px 10px; }
-  .mobile-quicknav a, .mq-tour-btn { font-size: 11.5px; padding: 4px 6px; }
+  .mobile-quicknav a { font-size: 11.5px; padding: 4px 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

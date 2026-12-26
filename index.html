@@ -6,6 +6,8 @@
   <title>Bisik Prep · Local Pre-Defense Contradiction Auditor &amp; Oral Coach</title>
   <meta name="description" content="Audit cross-document contradictions across PPTX, PDF, and DOCX files locally in your browser, sync fixes live, and rehearse oral Q&amp;A with zero cloud uploads." />
   <meta name="theme-color" content="#161311" />
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'none';" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%23161311'/%3E%3Cpath d='M38 26 L38 98' stroke='%23F7F4EC' stroke-width='11' stroke-linecap='round'/%3E%3Cpath d='M56 46 A26 26 0 0 1 56 98' fill='none' stroke='%23F7F4EC' stroke-width='10.5' stroke-linecap='round'/%3E%3Cpath d='M56 58 A14 14 0 0 1 56 86' fill='none' stroke='%23B8B2A4' stroke-width='8' stroke-linecap='round'/%3E%3Ccircle cx='57' cy='72' r='8' fill='%23E05A2B'/%3E%3C/svg%3E" />
   <link rel="preload" href="./assets/fonts/instrument-serif-regular.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="./assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
@@ -52,8 +54,7 @@
     <!-- Clean mobile quick-jump strip (visible only on mobile screens) -->
     <nav class="mobile-quicknav" aria-label="Mobile quick navigation">
       <a href="#how-it-works">Steps</a>
-      <a href="#workspace">Studio</a>
-      <button type="button" id="btn-mobile-tour" class="mq-tour-btn">30s Guide</button>
+      <a href="#workspace">Audit studio</a>
       <a href="#heritage">Kawung</a>
       <a href="https://github.com/renxlice/bisik-prep" target="_blank" rel="noopener">GitHub</a>
     </nav>
@@ -78,17 +79,16 @@
                   <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
                   Try live audit studio
                 </a>
-                <button type="button" id="btn-hero-tour" class="btn btn-ghost-dark">
-                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                  30-sec interactive tour
+                <button type="button" id="btn-hero-upload" class="btn btn-ghost-dark">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  Upload your files
                 </button>
               </div>
 
               <p class="hero-kbd-hint hero-anim" style="--ha: 270ms;">
                 <span>Press</span>
                 <kbd class="kbd-cap">Alt</kbd><span>+</span><kbd class="kbd-cap">S</kbd>
-                <span>to preview live slide sync, or</span>
-                <button type="button" id="btn-hero-upload" class="hero-inline-link">upload your own files</button>
+                <span>to compare before and after live slide sync</span>
               </p>
             </div>
 
@@ -221,12 +221,8 @@
         <div class="journey-header" data-reveal>
           <div>
             <h2>How to use Bisik Prep in 3 simple steps</h2>
-            <p class="panel-sub">No sign-up and no setup required. Start with a preloaded sample below or test your own presentation files.</p>
+            <p class="panel-sub">No sign-up and no setup required. Start with the preloaded sample below or test your own presentation files.</p>
           </div>
-          <button type="button" id="btn-steps-tour" class="btn btn-secondary">
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-            Launch interactive guide
-          </button>
         </div>
 
         <div class="journey-grid">
@@ -262,18 +258,6 @@
     <section id="workspace" class="studio-section">
       <div class="container">
         <div class="studio-frame" data-reveal>
-          <!-- Beginner-friendly contextual welcome bar inside the studio -->
-          <div class="beginner-banner" id="beginner-banner">
-            <div class="bb-left">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-              <span><strong>First time here?</strong> A sample thesis with 3 hidden slide mismatches is preloaded. Click <strong>Sync slide</strong> on a card below to try it, or start the guided tour.</span>
-            </div>
-            <div class="bb-actions">
-              <button type="button" id="btn-studio-tour" class="btn btn-secondary btn-xs">Start 5-step guide</button>
-              <button type="button" id="btn-dismiss-banner" class="bb-close" aria-label="Dismiss tip">&times;</button>
-            </div>
-          </div>
-
           <!-- Intake controls: scenarios + magnetic drop zone -->
           <div class="studio-intake" id="studio-intake">
             <div class="intake-scenarios">
@@ -540,8 +524,8 @@
   <!-- Tactile floating toast shelf -->
   <div id="toast-shelf" class="toast-shelf" aria-live="polite" aria-atomic="true"></div>
 
-  <!-- Client-side JSZip for native .pptx & .docx local archive parsing -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+  <!-- Client-side JSZip with verified SHA-512 Subresource Integrity for native .pptx & .docx local parsing -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha512-XMVd28F1oH/O71fzwBnV7HucLxVwtxf26XV8P4wPk26EDxuGZ91N8bsOttmnomcCD3CS5ZMRL50H0GgOHvegtg==" crossorigin="anonymous" referrerpolicy="no-referrer" defer></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

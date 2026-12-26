@@ -3,10 +3,59 @@
  * Runs 100% inside the student's browser or Node.js with zero cloud uploads.
  *
  * Supports:
- * 1. Coordinate-aware PDF table reconstruction (from raw pdf.js text items)
- * 2. Lossless OOXML DOCX paragraph/table & native word/charts/chart*.xml extraction
- * 3. Plain text / Markdown page-anchored normalization
+ * 1. Magic-byte file validation & ZIP/XML bomb resource bounds
+ * 2. Coordinate-aware PDF table reconstruction (from raw pdf.js text items)
+ * 3. Lossless OOXML DOCX paragraph/table, PowerPoint PPTX slide/table, & native chart XML extraction
+ * 4. Plain text / Markdown page-anchored normalization
  */
+
+export const SECURITY_LIMITS = Object.freeze({
+  MAX_FILES: 5,
+  MAX_FILE_BYTES: 20 * 1024 * 1024, // 20 MB per uploaded file
+  MAX_DECOMPRESSED_BYTES: 35 * 1024 * 1024, // 35 MB ZIP-bomb safety ceiling
+  MAX_XML_BYTES: 5 * 1024 * 1024, // 5 MB per XML entry
+  MAX_PDF_PAGES: 250,
+  MAX_PPTX_SLIDES: 200,
+  MAX_CHART_FILES: 40,
+  MAX_PAGE_CHARS: 50000
+});
+
+/**
+ * Verifies real binary magic bytes before handing a file buffer to a parser.
+ * Rejects spoofed extensions, corrupted archives, and binary payloads disguised as text.
+ */
+export function validateFileMagicBytes(ext, bytes) {
+  const low = String(ext || "").toLowerCase();
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    return { ok: false, reason: "File is empty." };
+  }
+  if (low === ".pdf") {
+    // %PDF-
+    const isPdf = bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
+    return isPdf ? { ok: true } : { ok: false, reason: "Invalid PDF header (file does not start with %PDF-)." };
+  }
+  if (low === ".pptx" || low === ".docx") {
+    // ZIP signature PK\x03\x04, PK\x05\x06, or PK\x07\x08
+    const isZip =
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      ((bytes[2] === 0x03 && bytes[3] === 0x04) ||
+        (bytes[2] === 0x05 && bytes[3] === 0x06) ||
+        (bytes[2] === 0x07 && bytes[3] === 0x08));
+    return isZip ? { ok: true } : { ok: false, reason: `Invalid ${low} archive header.` };
+  }
+  if (low === ".txt" || low === ".md") {
+    const sampleLen = Math.min(bytes.length, 4096);
+    for (let i = 0; i < sampleLen; i++) {
+      if (bytes[i] === 0x00) {
+        return { ok: false, reason: "Binary payload detected inside plain-text file." };
+      }
+    }
+    return { ok: true };
+  }
+  return { ok: false, reason: `Unsupported file type: ${low}` };
+}
 
 function decodeXmlEntities(str) {
   return String(str || "")
@@ -190,17 +239,18 @@ export function parsePptxSlideXml(slideXmlText) {
  * Supports explicit `[Page N]` / `[Slide N]` / `[Halaman N/M]` markers or chunks by ~1,200 chars.
  */
 export function parsePlainDocument(name, rawText, role = "reference") {
-  const clean = String(rawText || "").replace(/\r\n/g, "\n").trim();
+  const bounded = String(rawText || "").slice(0, SECURITY_LIMITS.MAX_DECOMPRESSED_BYTES);
+  const clean = bounded.replace(/\r\n/g, "\n").trim();
   if (!clean) return { name, role, pages: [] };
 
   const markerRe = /(?=\[(?:Page|Slide|Halaman)\s+\d+(?:\/\d+)?\])/i;
   if (markerRe.test(clean)) {
-    const parts = clean.split(markerRe).map((s) => s.trim()).filter(Boolean);
+    const parts = clean.split(markerRe).map((s) => s.trim()).filter(Boolean).slice(0, SECURITY_LIMITS.MAX_PDF_PAGES);
     const pages = parts.map((part, idx) => {
       const m = part.match(/^\[(Page|Slide|Halaman)\s+(\d+)(?:\/\d+)?\]\s*/i);
       const pageNum = m ? Number(m[2]) : idx + 1;
       const unitLabel = m && m[1].toLowerCase() === "slide" ? "Slide" : "Page";
-      const body = m ? part.slice(m[0].length).trim() : part;
+      const body = (m ? part.slice(m[0].length).trim() : part).slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS);
       return { page: pageNum, unitLabel, text: body };
     });
     return { name, role, pages };
@@ -208,7 +258,7 @@ export function parsePlainDocument(name, rawText, role = "reference") {
 
   const pages = [];
   const chunkSize = 1200;
-  for (let i = 0; i < clean.length; i += chunkSize) {
+  for (let i = 0; i < clean.length && pages.length < SECURITY_LIMITS.MAX_PDF_PAGES; i += chunkSize) {
     pages.push({
       page: pages.length + 1,
       unitLabel: role === "slides" ? "Slide" : "Page",

@@ -1,0 +1,63 @@
+/**
+ * Bisik Prep Offline-First Service Worker
+ * Network-first with automatic cache fallback so the app keeps working
+ * smoothly during campus Wi-Fi dropouts or upstream CDN blips.
+ */
+
+const CACHE_NAME = "bisik-prep-v2";
+const CORE_ASSETS = [
+  "./",
+  "./index.html",
+  "./styles.css",
+  "./app.js",
+  "./src/parsers/document-parsers.mjs",
+  "./src/auditor/contradiction-engine.mjs",
+  "./src/rehearsal/speech-coach.mjs",
+  "./src/export/study-exporter.mjs",
+  "./src/samples/student-corpora.mjs",
+  "./assets/batik-kawung-light.svg",
+  "./assets/batik-kawung-dark.svg",
+  "./assets/paper-grain.svg",
+  "./assets/fonts/instrument-serif-regular.woff2",
+  "./assets/fonts/instrument-serif-italic.woff2",
+  "./assets/fonts/instrument-sans-latin.woff2",
+  "./assets/fonts/jetbrains-mono-latin.woff2"
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(CORE_ASSETS))
+      .then(() => self.skipWaiting())
+      .catch(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  event.respondWith(
+    fetch(req)
+      .then((res) => {
+        if (res && res.ok && res.type === "basic") {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() => caches.match(req).then((cached) => cached || caches.match("./index.html")))
+  );
+});
