@@ -1,0 +1,320 @@
+/**
+ * Bisik Prep — Deterministic Cross-Document Contradiction Auditor
+ * Engineered from scratch for Cosmo Hacks 2026 (Tech for Student & Community Life).
+ *
+ * Scans multiple local student files (thesis PDF, slide deck, engineering notebook,
+ * grant budget, Word XML charts) in milliseconds with zero network calls to catch:
+ *   1. Numerical contradictions across files (e.g. Slide 14: 94.2% vs. Thesis p. 68: 91.8%)
+ *   2. Sample size, budget, latency, and metric mismatches with exact delta & severity
+ *   3. Strong quantitative claims lacking explicit source/table/citation anchors
+ */
+
+const AUDIT_STOPWORDS = new Set([
+  "the", "and", "for", "that", "this", "with", "from", "was", "were", "are", "is",
+  "been", "have", "has", "had", "after", "before", "into", "over", "under", "across",
+  "during", "while", "where", "which", "their", "our", "your", "than", "then", "also",
+  "only", "more", "most", "both", "each", "some", "such", "when", "what", "earlier",
+  "draft", "final", "summary", "results", "chapter", "section", "slide", "page", "table",
+  "figure", "shows", "showed", "lists", "listed", "says", "said", "reaches", "reached",
+  "reported", "reports", "total", "value", "figure", "number", "using", "based", "data"
+]);
+
+// Canonical metric/domain taxonomy so phrasing variants ("validation accuracy" vs "5-fold accuracy",
+// "held-out samples" vs "test dataset size", "total budget" vs "grant request") align cleanly.
+const METRIC_DOMAINS = [
+  { id: "accuracy", label: "Validation / Test Accuracy", keywords: ["accuracy", "accurate", "acc"] },
+  { id: "f1_score", label: "F1-Score", keywords: ["f1", "f1-score", "macro-f1", "macro f1"] },
+  { id: "precision", label: "Precision", keywords: ["precision"] },
+  { id: "recall", label: "Recall / Sensitivity", keywords: ["recall", "sensitivity"] },
+  { id: "false_positive", label: "False Positive Rate / Reduction", keywords: ["false positive", "false positives", "fp", "false alarm"] },
+  { id: "threshold", label: "Decision Threshold", keywords: ["threshold", "cutoff"] },
+  { id: "sample_size", label: "Sample / Dataset Size", keywords: ["samples", "sample", "participants", "respondents", "patients", "records", "trials"] },
+  { id: "cv_folds", label: "Cross-Validation Folds", keywords: ["fold", "folds"] },
+  { id: "latency", label: "Latency / Runtime", keywords: ["latency", "runtime", "ms", "millisecond", "milliseconds", "response time", "retrieval"] },
+  { id: "budget_cost", label: "Budget / Funding / Cost", keywords: ["budget", "funding", "grant", "cost", "expense", "allocation", "total cost", "equipment"] },
+  { id: "battery_power", label: "Battery / Runtime / Power", keywords: ["battery", "voltage", "watts", "mah", "runtime", "endurance"] },
+  { id: "mass_weight", label: "Robot / Prototype Weight", keywords: ["weight", "mass", "kg", "lbs", "pounds", "grams"] },
+  { id: "cycle_time", label: "Cycle Time / Speed", keywords: ["cycle", "seconds", "rpm", "speed", "throughput", "scoring"] },
+  { id: "outreach_reach", label: "Community Outreach Reach", keywords: ["outreach", "attendees", "schools", "workshops", "mentored", "volunteers", "students"] }
+];
+
+// Regex capturing structured numeric mentions with optional currency/unit markers
+// Note: `%` is a non-word character so it must NOT have a trailing `\b`!
+const NUM_CLAIM_RE = /(\$\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s*(?:%|(?:ms|kg|lbs|lb|watts|w|mah|sec|hours|hrs|rpm)\b)|\b0\.\d{2,4}\b|\b\d{2,6}(?=\s+(?:students|participants|samples|respondents|volunteers|schools|workshops|trials)\b))/gi;
+
+function parseNumericToken(raw) {
+  const s = raw.trim();
+  const low = s.toLowerCase();
+  let unit = "count";
+  if (s.startsWith("$")) unit = "usd";
+  else if (low.endsWith("%")) unit = "percent";
+  else if (low.endsWith("ms")) unit = "ms";
+  else if (/(?:kg|lbs|lb)$/.test(low)) unit = low.endsWith("kg") ? "kg" : "lb";
+  else if (/(?:hours|hrs)$/.test(low)) unit = "hours";
+  else if (/(?:sec|s)$/.test(low) && !low.endsWith("ms") && !low.endsWith("hrs") && !low.endsWith("lbs")) unit = "sec";
+  else if (low.endsWith("rpm")) unit = "rpm";
+  else if (/^0\.\d{2,4}$/.test(low)) unit = "ratio";
+
+  const numStr = s.replace(/[$,\s%a-zA-Z]+/g, "");
+  const value = Number(numStr);
+  if (!Number.isFinite(value)) return null;
+  return { raw: s, value, unit };
+}
+
+function splitSentences(text) {
+  return String(text || "")
+    .replace(/\n+/g, ". ")
+    .split(/(?<=[.!?])\s+|\s*\|\s*(?=[A-Z])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 12);
+}
+
+function extractContextKeywords(sentenceLower) {
+  const tokens = sentenceLower
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !AUDIT_STOPWORDS.has(w) && !/^\d+$/.test(w));
+  return [...new Set(tokens)];
+}
+
+function detectPrimaryMetricDomain(sentenceLower, tokenStart, tokenEnd) {
+  let best = null;
+  let bestDist = Infinity;
+  // Tight local window around the numeric token (34 chars before, 22 chars after)
+  const wStart = Math.max(0, tokenStart - 34);
+  const wEnd = Math.min(sentenceLower.length, tokenEnd + 22);
+  const win = sentenceLower.slice(wStart, wEnd);
+  const relStart = tokenStart - wStart;
+  const relEnd = tokenEnd - wStart;
+
+  for (const dom of METRIC_DOMAINS) {
+    for (const kw of dom.keywords) {
+      let pos = 0;
+      while ((pos = win.indexOf(kw, pos)) !== -1) {
+        const kwEnd = pos + kw.length;
+        // Distance from keyword to numeric token; slight preference for immediately preceding label ("threshold 0.65")
+        const dist = kwEnd <= relStart
+          ? (relStart - kwEnd)
+          : pos >= relEnd
+            ? (pos - relEnd) + 4
+            : 0;
+        // Prefer more specific community outreach terms ("mentored", "outreach") over generic "students"
+        const specificityBonus = dom.id === "outreach_reach" ? -6 : 0;
+        const score = dist + specificityBonus;
+        if (score < bestDist) {
+          bestDist = score;
+          best = dom;
+        }
+        pos += kw.length;
+      }
+    }
+  }
+  return best;
+}
+
+function isNonMetricReferenceNumber(sentence, matchIndex, rawToken) {
+  // Ignore years (1990-2035), section/table numbers ("Table 4.3", "Chapter 4", "Slide 14", "p. 68"), and fold counts ("5-fold")
+  const before = sentence.slice(Math.max(0, matchIndex - 16), matchIndex).toLowerCase();
+  if (/(?:table|tabel|figure|fig\.?|chapter|bab|section|slide|page|p\.|hal\.?|step|phase)\s*$/.test(before)) {
+    return true;
+  }
+  const after = sentence.slice(matchIndex + rawToken.length, matchIndex + rawToken.length + 8).toLowerCase();
+  if (/^-?fold\b/.test(after)) return true;
+  if (/^(?:19\d{2}|20[0-3]\d)$/.test(rawToken.trim())) return true;
+  return false;
+}
+
+/**
+ * Extracts structured quantitative claims from normalized documents.
+ */
+export function extractQuantitativeClaims(documents) {
+  const claims = [];
+  for (const doc of documents) {
+    for (const pg of doc.pages || []) {
+      const sentences = splitSentences(pg.text);
+      for (const sentence of sentences) {
+        let m;
+        NUM_CLAIM_RE.lastIndex = 0;
+        while ((m = NUM_CLAIM_RE.exec(sentence)) !== null) {
+          const raw = m[1];
+          if (isNonMetricReferenceNumber(sentence, m.index, raw)) continue;
+          const parsed = parseNumericToken(raw);
+          if (!parsed) continue;
+
+          const primaryDomain = detectPrimaryMetricDomain(sentence.toLowerCase(), m.index, m.index + raw.length);
+          const winStart = Math.max(0, m.index - 36);
+          const winEnd = Math.min(sentence.length, m.index + raw.length + 32);
+          const localWindow = sentence.slice(winStart, winEnd).toLowerCase();
+          const domains = primaryDomain ? [primaryDomain] : [];
+          const keywords = extractContextKeywords(localWindow);
+
+          // Check whether the sentence or page has an explicit verification/table/citation cue
+          const hasCitationAnchor =
+            /(?:table\s+\d|figure\s+\d|fig\.\s*\d|chart\d*\.xml|\(\w+.*20\d{2}\)|et al\.|verified|audited|appendix|invoice|receipt|sheet)/i.test(
+              sentence
+            );
+
+          claims.push({
+            id: `c_${claims.length + 1}`,
+            docName: doc.name,
+            docRole: doc.role || "reference",
+            page: pg.page,
+            unitLabel: pg.unitLabel || "Page",
+            location: `${doc.name} (${pg.unitLabel || "Page"} ${pg.page})`,
+            rawValue: parsed.raw,
+            value: parsed.value,
+            unit: parsed.unit,
+            domains: domains.map((d) => d.id),
+            domainLabel: domains[0]?.label || "Quantitative Metric",
+            keywords,
+            sentence,
+            hasCitationAnchor
+          });
+        }
+      }
+    }
+  }
+  return claims;
+}
+
+function keywordOverlap(a, b) {
+  const setB = new Set(b);
+  return a.filter((w) => setB.has(w));
+}
+
+function isIntentionalComparison(claimA, claimB) {
+  // Don't flag two values that explicitly represent DIFFERENT experimental conditions
+  // (e.g. "threshold 0.50 vs threshold 0.65" or "baseline vs proposed")
+  const check = (txt) => {
+    const low = txt.toLowerCase();
+    const conds = [];
+    const th = low.match(/threshold\s*(0\.\d+)/);
+    if (th) conds.push(`th:${th[1]}`);
+    if (/\bbaseline\b/.test(low)) conds.push("baseline");
+    if (/\bproposed\b|\btuned\b/.test(low)) conds.push("proposed");
+    if (/\bphase\s*1\b|\bquarter\s*1\b|\bq1\b/.test(low)) conds.push("q1");
+    if (/\bphase\s*2\b|\bquarter\s*2\b|\bq2\b/.test(low)) conds.push("q2");
+    return conds;
+  };
+  const cA = check(claimA.sentence);
+  const cB = check(claimB.sentence);
+  if (cA.length > 0 && cB.length > 0 && cA[0] !== cB[0]) {
+    // Only skip if both describe cleanly distinct experiment baselines on the same metric
+    if (cA[0].startsWith("th:") && cB[0].startsWith("th:")) return true;
+  }
+  return false;
+}
+
+/**
+ * Runs a full local cross-document contradiction & citation audit.
+ *
+ * @param {Array<{ name: string, role?: string, pages: Array<{ page: number, unitLabel?: string, text: string }> }>} documents
+ */
+export function auditDocumentsForContradictions(documents) {
+  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const claims = extractQuantitativeClaims(documents);
+  const contradictions = [];
+  const seenPairs = new Set();
+
+  for (let i = 0; i < claims.length; i++) {
+    for (let j = i + 1; j < claims.length; j++) {
+      const a = claims[i];
+      const b = claims[j];
+
+      // Compare across DIFFERENT documents (primary defense risk: slides vs. thesis/notebook)
+      if (a.docName === b.docName) continue;
+      if (a.unit !== b.unit) continue;
+
+      // Exact same value is consistent, not a contradiction
+      if (Math.abs(a.value - b.value) < 1e-6) continue;
+
+      // Must share either a recognized metric domain OR strong keyword context overlap (>= 2 shared domain terms)
+      const sharedDomains = a.domains.filter((d) => b.domains.includes(d));
+      const sharedKw = keywordOverlap(a.keywords, b.keywords);
+      if (sharedDomains.length === 0 && sharedKw.length < 2) continue;
+
+      // Filter out trivial scale mismatch (e.g., 5 samples vs 1,420 samples when one is a fold count)
+      const ratio = Math.max(a.value, b.value) / Math.max(0.0001, Math.min(a.value, b.value));
+      if (ratio > 10 && sharedDomains.length === 0) continue;
+      if (isIntentionalComparison(a, b)) continue;
+
+      // Deduplicate by (primary metric, sorted value pair)
+      const domainKey = sharedDomains[0] || sharedKw.slice(0, 2).sort().join("_");
+      const pairKey = [domainKey, ...[a.rawValue, b.rawValue].sort()].join("::");
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+
+      const deltaAbs = Math.abs(a.value - b.value);
+      const deltaPct = (deltaAbs / Math.max(0.0001, Math.max(a.value, b.value))) * 100;
+      const severity = deltaPct >= 5 || a.unit === "percent" || a.unit === "usd" ? "high" : "medium";
+
+      // Prefer the thesis / notebook / report over slides as likely authoritative source
+      const aIsSlide = a.docRole === "slides" || /slide|deck|pitch/i.test(a.docName);
+      const bIsSlide = b.docRole === "slides" || /slide|deck|pitch/i.test(b.docName);
+      const draftClaim = aIsSlide && !bIsSlide ? a : bIsSlide && !aIsSlide ? b : a;
+      const primaryClaim = draftClaim === a ? b : a;
+
+      const metricTitle =
+        METRIC_DOMAINS.find((d) => d.id === sharedDomains[0])?.label ||
+        `${sharedKw.slice(0, 2).join(" ")} (${a.unit})`;
+
+      contradictions.push({
+        id: `conflict_${contradictions.length + 1}`,
+        severity,
+        metric: metricTitle,
+        unit: a.unit,
+        deltaFormatted:
+          a.unit === "percent"
+            ? `${deltaAbs.toFixed(1)} percentage points`
+            : a.unit === "usd"
+              ? `$${Math.round(deltaAbs).toLocaleString("en-US")}`
+              : a.unit === "ratio"
+                ? deltaAbs.toFixed(3)
+                : `${deltaAbs.toFixed(deltaAbs % 1 === 0 ? 0 : 2)} (${deltaPct.toFixed(1)}%)`,
+        claimA: draftClaim,
+        claimB: primaryClaim,
+        sharedKeywords: sharedKw.slice(0, 5),
+        recommendedAction: `Verify whether ${primaryClaim.rawValue} in ${primaryClaim.location} is the audited figure, and update ${draftClaim.location} (currently ${draftClaim.rawValue}) before presenting.`
+      });
+    }
+  }
+
+  // Sort high severity first
+  contradictions.sort((x, y) => (x.severity === y.severity ? 0 : x.severity === "high" ? -1 : 1));
+
+  // Flag high-impact quantitative claims on slides that lack explicit citations
+  const uncitedSlideClaims = claims
+    .filter(
+      (c) =>
+        (c.docRole === "slides" || /slide|deck/i.test(c.docName)) &&
+        !c.hasCitationAnchor &&
+        c.domains.length > 0
+    )
+    .slice(0, 6);
+
+  const totalPages = documents.reduce((sum, d) => sum + (d.pages?.length || 0), 0);
+  const elapsedMs = Number((((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)).toFixed(2));
+
+  // Readiness Score (0-100): penalizes unresolved high/medium contradictions and uncited slide metrics
+  const penalty =
+    contradictions.filter((c) => c.severity === "high").length * 14 +
+    contradictions.filter((c) => c.severity === "medium").length * 7 +
+    Math.min(12, uncitedSlideClaims.length * 3);
+  const readinessScore = Math.max(22, 100 - penalty);
+
+  return {
+    summary: {
+      documentsScanned: documents.length,
+      totalPages,
+      claimsExtracted: claims.length,
+      contradictionsFound: contradictions.length,
+      highSeverityCount: contradictions.filter((c) => c.severity === "high").length,
+      uncitedSlideClaimsCount: uncitedSlideClaims.length,
+      readinessScore,
+      elapsedMs
+    },
+    contradictions,
+    uncitedSlideClaims,
+    claims
+  };
+}

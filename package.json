@@ -1,0 +1,29 @@
+{
+  "name": "bisik-prep",
+  "version": "1.0.0",
+  "description": "Local-first Pre-Defense Contradiction Auditor, Oral Rehearsal Coach, and Anki Study Debrief web app built for Student & Community Life (Cosmo Hacks 2026).",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/prep.test.mjs",
+    "benchmark": "node benchmark/run-audit-benchmark.mjs",
+    "dev": "npx serve ."
+  },
+  "keywords": [
+    "cosmo-hacks-2026",
+    "student-life",
+    "edtech",
+    "local-first",
+    "contradiction-detection",
+    "oral-defense",
+    "anki-export"
+  ],
+  "author": "Andi Ryaas Saputra Effendy",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/renxlice/bisik-prep.git"
+  }
+}
