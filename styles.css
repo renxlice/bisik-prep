@@ -1206,15 +1206,19 @@ h1, h2, h3 {
 }
 .ps-meta {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--ink-muted);
 }
-.ps-role { color: var(--ink-2); font-weight: 500; }
+.ps-role {
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
 .ps-val-row {
   display: flex;
   align-items: baseline;
@@ -1536,6 +1540,7 @@ body.is-bg-tab .kawung-orbit {
   .journey-header h2, .panel-head h2, .heritage-copy h2, .proof-title { font-size: 26px; }
   .journey-step { padding: 16px 18px; }
 
+  .studio-section[id], .journey-section[id], .heritage-section[id] { scroll-margin-top: 112px; }
   .studio-frame { padding: 14px; border-radius: 16px; }
   .scenario-switcher { width: 100%; display: grid; grid-template-columns: 1fr 1fr; }
   .sw-upload { grid-column: 1 / -1; }

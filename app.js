@@ -363,6 +363,9 @@ function renderEditorialWorkbench() {
     row.addEventListener("click", () => {
       state.selectedQueueIdx = Number(row.dataset.lidx);
       renderEditorialWorkbench();
+      if (window.innerWidth < 960) {
+        stageEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
     });
   });
 
