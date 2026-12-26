@@ -6,6 +6,7 @@ import { loadThesisDefenseSample, loadCommunityRoboticsSample } from "./src/samp
 
 const state = {
   scenarioTitle: "",
+  isCustomUpload: false,
   documents: [],
   report: null,
   questions: [],
@@ -32,12 +33,26 @@ function setStatus(msg, isError = false) {
   el.style.color = isError ? "#c84517" : "#15803d";
 }
 
-function runAuditAndRender(documents, title) {
+function resetSeverityFilter() {
+  state.sevFilter = "all";
+  document.querySelectorAll(".chip").forEach((c) => {
+    c.classList.toggle("active", c.dataset.sev === "all");
+  });
+}
+
+function runAuditAndRender(documents, title, isCustomUpload = false) {
+  stopRehearsal(false);
+  state.elapsedSec = 0;
   state.scenarioTitle = title;
+  state.isCustomUpload = isCustomUpload;
   state.documents = documents;
   state.report = auditDocumentsForContradictions(documents);
   state.questions = generatePracticeQuestions(state.report);
   state.activeQuestionIdx = 0;
+
+  resetSeverityFilter();
+  $("rehearsal-transcript").value = "";
+  $("coach-feedback").classList.add("hidden");
 
   renderVaultStrip();
   renderContradictions();
@@ -47,17 +62,36 @@ function runAuditAndRender(documents, title) {
 
 function renderVaultStrip() {
   const r = state.report;
-  $("vault-files").innerHTML = state.documents
-    .map((d) => `<span class="v-file-pill">${escapeHtml(d.name)}<span>${d.pages.length} ${d.role === "slides" ? "slides" : "pg"}</span></span>`)
-    .join("");
+  const modeTag = state.isCustomUpload
+    ? `<span class="v-mode-tag custom">Your Local Files</span>`
+    : `<span class="v-mode-tag">Demo Sample</span>`;
+  const clearBtn = state.isCustomUpload
+    ? `<button id="btn-clear-uploads" class="v-clear-btn" type="button" title="Return to Thesis Defense sample">Reset sample</button>`
+    : "";
+
+  $("vault-files").innerHTML =
+    modeTag +
+    state.documents
+      .map((d) => `<span class="v-file-pill">${escapeHtml(d.name)}<span>${d.pages.length} ${d.role === "slides" ? "slides" : "pg"}</span></span>`)
+      .join("") +
+    clearBtn;
+
+  if (state.isCustomUpload) {
+    $("btn-clear-uploads")?.addEventListener("click", () => {
+      const pack = loadThesisDefenseSample();
+      runAuditAndRender(pack.documents, pack.title, false);
+      setStatus("Reset to Thesis Defense sample pack (3 files · 0 bytes uploaded).");
+    });
+  }
 
   const s = r.summary;
   const scoreClass = s.readinessScore >= 85 ? "ok" : "warn";
+  const readinessTip = "Slide Readiness Score (0-100): starts at 100 and deducts 14 pts per High conflict, 7 pts per Medium conflict, and 3 pts per uncited slide claim.";
   $("vault-metrics").innerHTML = `
-    <span class="vm-item ${scoreClass}"><strong>${s.readinessScore}/100</strong>Readiness</span>
-    <span class="vm-item ${s.contradictionsFound > 0 ? "warn" : "ok"}"><strong>${s.contradictionsFound}</strong>Conflicts</span>
-    <span class="vm-item"><strong>${s.claimsExtracted}</strong>Claims</span>
-    <span class="vm-item ok"><strong>${s.elapsedMs} ms</strong>Local audit</span>
+    <span class="vm-item ${scoreClass}" title="${readinessTip}"><strong>${s.readinessScore}/100</strong> <span>Slide readiness</span></span>
+    <span class="vm-item ${s.contradictionsFound > 0 ? "warn" : "ok"}" title="Cross-document numeric contradictions detected between your files"><strong>${s.contradictionsFound}</strong> <span>Conflicts</span></span>
+    <span class="vm-item" title="Structured numeric metrics (%, $, ms, kg, counts, ratios) extracted locally"><strong>${s.claimsExtracted}</strong> <span>Claims</span></span>
+    <span class="vm-item ok" title="Total in-browser audit duration with 0 bytes uploaded"><strong>${s.elapsedMs} ms</strong> <span>Local audit</span></span>
   `;
 
   $("badge-conflicts").textContent = String(s.contradictionsFound);
@@ -73,8 +107,12 @@ function renderContradictions() {
   const list = r.contradictions.filter((c) => state.sevFilter === "all" || c.severity === state.sevFilter);
   const container = $("contradiction-list");
 
-  if (list.length === 0) {
-    container.innerHTML = `<div class="conflict-card" style="border-left-color:#15803d;"><div class="cc-title">No ${state.sevFilter === "all" ? "" : state.sevFilter + " "}cross-document contradictions found.</div><p class="panel-sub" style="margin-top:6px;">Your numeric figures align cleanly across the loaded files.</p></div>`;
+  if (state.documents.length < 2) {
+    const singleName = escapeHtml(state.documents[0]?.name || "your file");
+    container.innerHTML = `<div class="conflict-card" style="border-left-color:#b45309;"><div class="cc-title">1 file loaded (${singleName}): add a 2nd file to compare across documents.</div><p class="panel-sub" style="margin-top:6px;">Drop your slide deck, draft report, or budget sheet into the upload zone above to run cross-document contradiction detection (up to 5 files locally).</p></div>`;
+  } else if (list.length === 0) {
+    const filterNote = state.sevFilter === "all" ? "" : `${state.sevFilter}-severity `;
+    container.innerHTML = `<div class="conflict-card" style="border-left-color:#15803d;"><div class="cc-title">No ${filterNote}cross-document contradictions found.</div><p class="panel-sub" style="margin-top:6px;">${state.sevFilter === "all" ? "Your numeric figures align cleanly across the loaded files." : "Switch the filter back to All to inspect other detected conflicts."}</p></div>`;
   } else {
     container.innerHTML = list
       .map(
@@ -109,10 +147,15 @@ function renderContradictions() {
 
     container.querySelectorAll(".btn-practice-conflict").forEach((btn) => {
       btn.addEventListener("click", () => {
+        stopRehearsal(false);
+        state.elapsedSec = 0;
         const idx = state.questions.findIndex((q) => q.sourceConflictId === btn.dataset.cid);
         if (idx >= 0) state.activeQuestionIdx = idx;
+        $("rehearsal-transcript").value = "";
+        $("coach-feedback").classList.add("hidden");
         switchTab("rehearsal");
         renderRehearsal();
+        $("panel-rehearsal").scrollIntoView({ behavior: "smooth", block: "start" });
       });
     });
   }
@@ -213,7 +256,16 @@ function startRehearsal() {
       }
       $("rehearsal-transcript").value = (finalTxt + interim).trim();
     };
-    rec.onerror = () => {};
+    rec.onerror = (ev) => {
+      const code = ev?.error || "";
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        setStatus("Microphone permission denied. Type your answer below and click Score Typed Answer.", true);
+      } else if (code === "audio-capture") {
+        setStatus("No microphone detected. You can type your answer below and click Score Typed Answer.", true);
+      } else if (code === "no-speech") {
+        setStatus("No speech detected yet. Speak clearly or type your response below.");
+      }
+    };
     try {
       rec.start();
       state.recognition = rec;
@@ -336,16 +388,33 @@ async function parseUploadedFile(file) {
 }
 
 async function handleFileList(files) {
-  const arr = Array.from(files || []).slice(0, 5);
+  const arr = Array.from(files || []);
   if (arr.length === 0) return;
-  setStatus(`Parsing ${arr.length} file(s) locally in your browser...`);
+  const baseDocs = state.isCustomUpload ? [...state.documents] : [];
+  const remainingSlots = Math.max(0, 5 - baseDocs.length);
+  const toParse = state.isCustomUpload && arr.length <= remainingSlots ? arr : arr.slice(0, 5);
+  const willAppend = state.isCustomUpload && arr.length <= remainingSlots && baseDocs.length > 0;
+
+  setStatus(`Parsing ${toParse.length} file(s) locally in your browser...`);
   try {
     const parsedDocs = [];
-    for (const f of arr) {
+    for (const f of toParse) {
       parsedDocs.push(await parseUploadedFile(f));
     }
-    runAuditAndRender(parsedDocs, `Local Student Upload (${parsedDocs.length} files)`);
-    setStatus(`Parsed ${parsedDocs.length} local file(s) with 0 bytes uploaded.`);
+    let finalDocs;
+    if (willAppend) {
+      const byName = new Map(baseDocs.map((d) => [d.name, d]));
+      for (const d of parsedDocs) byName.set(d.name, d);
+      finalDocs = [...byName.values()].slice(0, 5);
+    } else {
+      finalDocs = parsedDocs;
+    }
+    runAuditAndRender(finalDocs, `Local Student Upload (${finalDocs.length} ${finalDocs.length === 1 ? "file" : "files"})`, true);
+    setStatus(
+      finalDocs.length === 1
+        ? `Parsed ${finalDocs[0].name} locally (0 bytes uploaded). Drop a 2nd file to compare across documents.`
+        : `Parsed ${finalDocs.length} local file(s) with 0 bytes uploaded.`
+    );
   } catch (err) {
     setStatus(err.message || "Could not parse uploaded file.", true);
   }
@@ -364,13 +433,13 @@ document.querySelectorAll(".chip").forEach((ch) => {
 
 $("btn-sample-thesis").addEventListener("click", () => {
   const pack = loadThesisDefenseSample();
-  runAuditAndRender(pack.documents, pack.title);
+  runAuditAndRender(pack.documents, pack.title, false);
   setStatus("Loaded Thesis Defense Pack (3 files · 0 bytes uploaded).");
 });
 
 $("btn-sample-robotics").addEventListener("click", () => {
   const pack = loadCommunityRoboticsSample();
-  runAuditAndRender(pack.documents, pack.title);
+  runAuditAndRender(pack.documents, pack.title, false);
   setStatus("Loaded Robotics & Community Grant Pack (2 files · 0 bytes uploaded).");
 });
 
@@ -382,18 +451,40 @@ dz.addEventListener("drop", (e) => {
   dz.classList.remove("drag-over");
   handleFileList(e.dataTransfer?.files);
 });
-$("file-input").addEventListener("change", (e) => handleFileList(e.target.files));
+$("file-input").addEventListener("change", (e) => {
+  handleFileList(e.target.files);
+  e.target.value = "";
+});
 
 $("btn-mic").addEventListener("click", startRehearsal);
 $("btn-stop-mic").addEventListener("click", () => stopRehearsal(true));
 $("btn-score-text").addEventListener("click", () => scoreDelivery());
+$("rehearsal-transcript").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault();
+    scoreDelivery();
+  }
+});
 $("btn-demo-answer").addEventListener("click", () => {
   const q = state.questions[state.activeQuestionIdx];
-  const verified = q?.expectedNumbers?.[0] || "91.8%";
-  const draft = q?.expectedNumbers?.[1] || "94.2%";
-  $("rehearsal-transcript").value =
-    `Thank you for catching that mismatch. The verified figure from our audited reference report is ${verified}. ` +
-    `The ${draft} listed on the slide came from an earlier draft, and I will update the deck before final submission so every number aligns cleanly.`;
+  if (!q) return;
+  if (q.category === "Contradiction Trap" && q.expectedNumbers?.length >= 2) {
+    const verified = q.expectedNumbers[0];
+    const draft = q.expectedNumbers[1];
+    $("rehearsal-transcript").value =
+      `Thank you for catching that mismatch. The verified figure from our audited reference report is ${verified}. ` +
+      `The ${draft} listed on the slide came from an earlier draft, and I will update the deck before final submission so every number aligns cleanly.`;
+  } else if (q.category === "Evidence Verification" && q.expectedNumbers?.length >= 1) {
+    const figure = q.expectedNumbers[0];
+    const citePage = q.expectedCitations?.[0] ? `Slide/Page ${q.expectedCitations[0]}` : "our primary data table";
+    $("rehearsal-transcript").value =
+      `That ${figure} headline figure comes directly from our evaluated test split and full reference appendix. ` +
+      `I will add an explicit table and methodology footnote on ${citePage} so every reviewer can trace the exact calculation and sample boundary immediately.`;
+  } else {
+    $("rehearsal-transcript").value =
+      `The main limitation of our current implementation is scope coverage across edge-case formatting in scanned documents. ` +
+      `In our next iteration, we will benchmark additional real-world student files and expand automated regression tests while keeping 100% local processing.`;
+  }
   scoreDelivery(21);
 });
 

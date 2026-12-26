@@ -142,6 +142,32 @@ html, body {
   color: #f4efe6;
 }
 .vault-files { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.v-mode-tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: rgba(232, 93, 42, 0.22);
+  color: #ffb196;
+}
+.v-mode-tag.custom {
+  background: rgba(76, 195, 138, 0.2);
+  color: #86efac;
+}
+.v-clear-btn {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(244, 239, 230, 0.28);
+  background: transparent;
+  color: #e7dfd3;
+  cursor: pointer;
+}
+.v-clear-btn:hover { background: rgba(244, 239, 230, 0.12); color: #ffffff; }
 .v-file-pill {
   font-family: var(--mono);
   font-size: 12px;
@@ -152,8 +178,9 @@ html, body {
   color: #f4efe6;
 }
 .v-file-pill span { color: #a79f93; margin-left: 6px; }
-.vault-metrics { display: flex; gap: 22px; align-items: baseline; font-family: var(--mono); font-size: 12.5px; color: #c8bfb2; }
-.vm-item strong { color: #ffffff; font-size: 15px; margin-right: 4px; }
+.vault-metrics { display: flex; flex-wrap: wrap; gap: 18px 22px; align-items: baseline; font-family: var(--mono); font-size: 12.5px; color: #c8bfb2; }
+.vm-item { display: inline-flex; align-items: baseline; gap: 5px; cursor: help; }
+.vm-item strong { color: #ffffff; font-size: 15px; }
 .vm-item.warn strong { color: #fbbf24; }
 .vm-item.ok strong { color: #4cc38a; }
 
@@ -406,6 +433,14 @@ html, body {
 .foot-inner { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 
 @media (max-width: 900px) {
+  .container { padding: 0 16px; }
+  .topbar-inner { height: auto; min-height: 58px; padding: 10px 0; flex-wrap: wrap; gap: 8px; }
+  .topbar-meta { gap: 12px; font-size: 11.5px; flex-wrap: wrap; }
   .hero, .cc-compare, .rehearsal-grid, .export-grid, .cf-kpis { grid-template-columns: 1fr; }
-  .hero h1 { font-size: 40px; }
+  .hero h1 { font-size: 38px; }
+  .panel-head, .cc-top, .cc-fix, .export-btns { flex-wrap: wrap; align-items: flex-start; }
+  .tabs { overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { white-space: nowrap; padding: 10px 14px; font-size: 13.5px; }
+  .q-prompt { font-size: 22px; }
 }
