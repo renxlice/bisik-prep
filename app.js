@@ -1501,16 +1501,16 @@ $("btn-demo-answer").addEventListener("click", () => {
   const isId = state.speechLang === "id-ID";
   if (q.category === "Contradiction Trap" && q.expectedNumbers?.length >= 2) {
     $("rehearsal-transcript").value = isId
-      ? `Terima kasih atas koreksinya. Angka yang terverifikasi pada laporan utama kami adalah ${q.expectedNumbers[0]}. Nilai ${q.expectedNumbers[1]} pada slide berasal dari draf revisi sebelumnya, dan akan segera saya perbarui agar seluruh dokumen sesuai.`
+      ? `Terima kasih atas koreksinya. Angka yang terverifikasi pada laporan utama kami adalah ${q.expectedNumbers[0]}. Nilai ${q.expectedNumbers[1]} pada slide berasal dari draf revisi sebelumnya sebelum pengujian terakhir selesai, dan akan segera saya perbarui di seluruh salinan presentasi agar semua dokumen sesuai.`
       : `Thank you for catching that mismatch. The verified figure from our audited reference report is ${q.expectedNumbers[0]}. The ${q.expectedNumbers[1]} listed on the slide came from an earlier draft, and I will update the deck before final submission so every number aligns cleanly.`;
   } else if (q.category === "Evidence Verification" && q.expectedNumbers?.length >= 1) {
     const citePage = q.expectedCitations?.[0] ? `Slide/Page ${q.expectedCitations[0]}` : "our primary data table";
     $("rehearsal-transcript").value = isId
-      ? `Angka ${q.expectedNumbers[0]} tersebut berasal langsung dari tabel hasil evaluasi utama dan lampiran metodologi kami. Saya akan menambahkan catatan sumber eksplisit pada ${citePage} agar penguji dapat memverifikasi perhitungan serta jumlah sampelnya secara langsung.`
+      ? `Angka ${q.expectedNumbers[0]} tersebut berasal langsung dari tabel hasil evaluasi utama dan lampiran metodologi kami yang telah diaudit bersama. Saya akan menambahkan catatan sumber eksplisit pada ${citePage} agar setiap penguji dapat memverifikasi perhitungan serta jumlah sampelnya secara langsung tanpa ragu.`
       : `That ${q.expectedNumbers[0]} headline figure comes directly from our evaluated test split and full reference appendix. I will add an explicit table and methodology footnote on ${citePage} so every reviewer can trace the exact calculation and sample boundary immediately.`;
   } else {
     $("rehearsal-transcript").value = isId
-      ? `Keterbatasan utama dari implementasi saat ini adalah cakupan tata letak dokumen hasil pindai yang belum memiliki teks terstruktur. Pada iterasi berikutnya kami akan memperluas pengujian lintas dokumen sambil tetap menjaga pemrosesan 100% lokal di perangkat.`
+      ? `Keterbatasan utama dari implementasi saat ini adalah cakupan tata letak dokumen hasil pindai yang belum memiliki teks terstruktur secara rapi. Pada iterasi berikutnya kami akan memperluas pengujian lintas dokumen nyata serta menambah tes regresi otomatis sambil tetap menjaga pemrosesan lokal di perangkat.`
       : `The main limitation of our current implementation is scope coverage across edge-case formatting in scanned documents. In our next iteration, we will benchmark additional real-world student files and expand automated regression tests while keeping 100% local processing.`;
   }
   scoreDelivery(21);
