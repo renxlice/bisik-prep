@@ -1,13 +1,16 @@
-import { reconstructPdfPageItems, parseOoxmlChartXml, parsePlainDocument } from "./src/parsers/document-parsers.mjs";
-import { auditDocumentsForContradictions } from "./src/auditor/contradiction-engine.mjs";
+import { reconstructPdfPageItems, parseOoxmlChartXml, parsePptxSlideXml, parsePlainDocument } from "./src/parsers/document-parsers.mjs";
+import { auditDocumentsForContradictions, applyContradictionFix } from "./src/auditor/contradiction-engine.mjs";
 import { generatePracticeQuestions, evaluateRehearsalResponse } from "./src/rehearsal/speech-coach.mjs";
-import { buildAnkiCsv, buildRevisionChecklistMarkdown } from "./src/export/study-exporter.mjs";
+import { buildAnkiCsv, buildRevisionChecklistMarkdown, buildSyncedPatchMarkdown, buildAuditJsonReport } from "./src/export/study-exporter.mjs";
 import { loadThesisDefenseSample, loadCommunityRoboticsSample } from "./src/samples/student-corpora.mjs";
 
 const state = {
   scenarioTitle: "",
   isCustomUpload: false,
+  originalDocuments: [],
   documents: [],
+  appliedPatches: [],
+  undoStack: [],
   report: null,
   questions: [],
   activeQuestionIdx: 0,
@@ -40,11 +43,16 @@ function resetSeverityFilter() {
   });
 }
 
-function runAuditAndRender(documents, title, isCustomUpload = false) {
+function runAuditAndRender(documents, title, isCustomUpload = false, preservePatchHistory = false) {
   stopRehearsal(false);
   state.elapsedSec = 0;
   state.scenarioTitle = title;
   state.isCustomUpload = isCustomUpload;
+  if (!preservePatchHistory) {
+    state.originalDocuments = documents;
+    state.appliedPatches = [];
+    state.undoStack = [];
+  }
   state.documents = documents;
   state.report = auditDocumentsForContradictions(documents);
   state.questions = generatePracticeQuestions(state.report);
@@ -55,9 +63,48 @@ function runAuditAndRender(documents, title, isCustomUpload = false) {
   $("coach-feedback").classList.add("hidden");
 
   renderVaultStrip();
+  renderAppliedPatches();
   renderContradictions();
   renderRehearsal();
   renderExportPreviews();
+}
+
+function renderAppliedPatches() {
+  const bar = $("applied-patches-bar");
+  if (!bar) return;
+  if (state.appliedPatches.length === 0) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  const pills = state.appliedPatches
+    .map(
+      (p) =>
+        `<span class="patch-pill"><strong>${escapeHtml(p.location)}:</strong> <del class="diff-old">${escapeHtml(p.beforeValue)}</del> &rarr; <ins class="diff-new">${escapeHtml(p.afterValue)}</ins></span>`
+    )
+    .join("");
+  bar.innerHTML = `
+    <div class="patch-bar-head">
+      <span><strong>${state.appliedPatches.length} live slide ${state.appliedPatches.length === 1 ? "fix" : "fixes"} applied locally</strong> (Readiness updated to ${state.report.summary.readinessScore}/100)</span>
+      <div class="patch-bar-actions">
+        <button id="btn-undo-patch" class="btn btn-secondary btn-xs" type="button">Undo last</button>
+        <button id="btn-reset-patches" class="btn btn-ghost btn-xs" type="button">Reset all fixes</button>
+      </div>
+    </div>
+    <div class="patch-pill-row">${pills}</div>
+  `;
+  $("btn-undo-patch")?.addEventListener("click", () => {
+    if (state.undoStack.length === 0) return;
+    const prevDocs = state.undoStack.pop();
+    state.appliedPatches.pop();
+    runAuditAndRender(prevDocs, state.scenarioTitle, state.isCustomUpload, true);
+    setStatus("Reverted the last slide fix locally.");
+  });
+  $("btn-reset-patches")?.addEventListener("click", () => {
+    runAuditAndRender(state.originalDocuments, state.scenarioTitle, state.isCustomUpload, false);
+    setStatus("Restored original unpatched files.");
+  });
 }
 
 function renderVaultStrip() {
@@ -139,11 +186,27 @@ function renderContradictions() {
         </div>
         <div class="cc-fix">
           <span><strong>Action:</strong> ${escapeHtml(c.recommendedAction)}</span>
-          <button class="btn btn-ghost btn-practice-conflict" data-cid="${escapeHtml(c.id)}" type="button">Practice answering this</button>
+          <div class="cc-fix-actions">
+            ${c.kind !== "polarity" ? `<button class="btn btn-primary btn-xs btn-apply-fix" data-cid="${escapeHtml(c.id)}" type="button">Sync slide to ${escapeHtml(c.claimB.rawValue)}</button>` : ""}
+            <button class="btn btn-ghost btn-xs btn-practice-conflict" data-cid="${escapeHtml(c.id)}" type="button">Practice answering this</button>
+          </div>
         </div>
       </article>`
       )
       .join("");
+
+    container.querySelectorAll(".btn-apply-fix").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const conflict = state.report.contradictions.find((item) => item.id === btn.dataset.cid);
+        if (!conflict) return;
+        const { documents: patchedDocs, patch } = applyContradictionFix(state.documents, conflict);
+        if (!patch) return;
+        state.undoStack.push(state.documents);
+        state.appliedPatches.push(patch);
+        runAuditAndRender(patchedDocs, state.scenarioTitle, state.isCustomUpload, true);
+        setStatus(`Synced ${patch.location} (${patch.beforeValue} -> ${patch.afterValue}) locally. New Slide readiness: ${state.report.summary.readinessScore}/100.`);
+      });
+    });
 
     container.querySelectorAll(".btn-practice-conflict").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -206,6 +269,22 @@ function renderRehearsal() {
   $("active-q-guidance").textContent = q.modelGuidance;
 }
 
+function buildAnnotatedTranscriptHtml(rawText, expectedNumbers = []) {
+  let html = escapeHtml(rawText);
+  // Highlight verified numbers cited by the student
+  for (const num of expectedNumbers) {
+    if (!num) continue;
+    const escNum = String(num).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    html = html.replace(new RegExp(escNum, "gi"), (m) => `<mark class="cite-mark">${m}</mark>`);
+  }
+  // Highlight hesitation filler words
+  html = html.replace(
+    /\b(um+|uh+|er+|ah+|hmm+|like|basically|actually|literally|honestly|sort of|kind of|you know|i mean)\b/gi,
+    (m) => `<mark class="filler-mark">${m}</mark>`
+  );
+  return html;
+}
+
 function scoreDelivery(forcedDuration = null) {
   const q = state.questions[state.activeQuestionIdx];
   const txt = $("rehearsal-transcript").value.trim();
@@ -215,6 +294,10 @@ function scoreDelivery(forcedDuration = null) {
   }
   const dur = forcedDuration ?? Math.max(12, state.elapsedSec || Math.round(txt.split(/\s+/).length / 2.3));
   const res = evaluateRehearsalResponse(txt, dur, q);
+  const clampedWpm = Math.max(70, Math.min(210, res.wpm));
+  const pinPct = Math.round(((clampedWpm - 70) / 140) * 100);
+  const annotatedHtml = buildAnnotatedTranscriptHtml(txt, q?.expectedNumbers || []);
+
   const box = $("coach-feedback");
   box.classList.remove("hidden");
   box.innerHTML = `
@@ -223,6 +306,17 @@ function scoreDelivery(forcedDuration = null) {
       <div><div class="cf-v">${res.wpm} WPM</div><div class="cf-l">${escapeHtml(res.paceLabel)}</div></div>
       <div><div class="cf-v ${res.fillerCount <= 1 ? "good" : "warn"}">${res.fillerCount}</div><div class="cf-l">Filler words</div></div>
       <div><div class="cf-v ${res.citedVerifiedFigure && res.acknowledgedHonesty ? "good" : "warn"}">${res.citedVerifiedFigure && res.acknowledgedHonesty ? "Verified" : "Needs fix"}</div><div class="cf-l">Evidence &amp; Honesty</div></div>
+    </div>
+    <div class="pace-meter" aria-label="Speaking pace gauge">
+      <div class="pace-labels"><span>Slow (70)</span><span class="pace-ideal-lbl">Ideal Defense Zone (115-160 WPM)</span><span>Fast (210+)</span></div>
+      <div class="pace-track">
+        <div class="pace-zone"></div>
+        <div class="pace-pin" style="left:${pinPct}%;" title="${res.wpm} WPM"></div>
+      </div>
+    </div>
+    <div class="annotated-wrap">
+      <div class="annotated-head">Transcript Analysis <span class="legend-cite">Verified figure</span> <span class="legend-filler">Filler word</span></div>
+      <p class="annotated-text">${annotatedHtml}</p>
     </div>
     <ul class="cf-tips">${res.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>
   `;
@@ -355,6 +449,34 @@ async function parseUploadedFile(file) {
       if (text) pages.push({ page: p, unitLabel: role === "slides" ? "Slide" : "Page", text });
     }
     return { name, role, pages };
+  }
+
+  if (low.endsWith(".pptx")) {
+    if (!window.JSZip) throw new Error("JSZip not loaded yet; retry in a moment.");
+    const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+    const slideEntries = Object.keys(zip.files)
+      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+      .sort((a, b) => Number(a.match(/slide(\d+)/i)[1]) - Number(b.match(/slide(\d+)/i)[1]));
+    if (slideEntries.length === 0) throw new Error(`${name} is not a valid .pptx deck.`);
+
+    const pages = [];
+    for (const entryPath of slideEntries) {
+      const slideNum = Number(entryPath.match(/slide(\d+)/i)[1]);
+      const slideXml = await zip.file(entryPath).async("string");
+      const text = parsePptxSlideXml(slideXml);
+      if (text) pages.push({ page: slideNum, unitLabel: "Slide", text });
+    }
+    const chartEntries = Object.keys(zip.files)
+      .filter((k) => /^ppt\/charts\/chart\d+\.xml$/i.test(k))
+      .sort((a, b) => Number(a.match(/chart(\d+)/i)[1]) - Number(b.match(/chart(\d+)/i)[1]));
+    for (let i = 0; i < chartEntries.length; i++) {
+      const cXml = await zip.file(chartEntries[i]).async("string");
+      const parsed = parseOoxmlChartXml(cXml, `Slide Chart ${i + 1}`);
+      if (parsed) {
+        pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text });
+      }
+    }
+    return { name, role: "slides", pages };
   }
 
   if (low.endsWith(".docx")) {
@@ -495,6 +617,14 @@ $("btn-dl-anki").addEventListener("click", () => {
 $("btn-dl-md").addEventListener("click", () => {
   const md = buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`);
   triggerDownload("bisik-prep-fix-checklist.md", md, "text/markdown;charset=utf-8");
+});
+$("btn-dl-patch")?.addEventListener("click", () => {
+  const md = buildSyncedPatchMarkdown(state.documents, state.appliedPatches, `${state.scenarioTitle} · Synced Slides`);
+  triggerDownload("bisik-prep-synced-slides.md", md, "text/markdown;charset=utf-8");
+});
+$("btn-dl-json")?.addEventListener("click", () => {
+  const json = buildAuditJsonReport(state.report, state.appliedPatches, state.scenarioTitle);
+  triggerDownload("bisik-prep-audit-report.json", json, "application/json;charset=utf-8");
 });
 
 // Boot directly with the Undergraduate Thesis Defense sample so judges see live results immediately

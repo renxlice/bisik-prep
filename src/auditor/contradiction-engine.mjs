@@ -22,31 +22,32 @@ const AUDIT_STOPWORDS = new Set([
 // Canonical metric/domain taxonomy so phrasing variants ("validation accuracy" vs "5-fold accuracy",
 // "held-out samples" vs "test dataset size", "total budget" vs "grant request") align cleanly.
 const METRIC_DOMAINS = [
-  { id: "accuracy", label: "Validation / Test Accuracy", keywords: ["accuracy", "accurate", "acc"] },
+  { id: "accuracy", label: "Validation / Test Accuracy", keywords: ["accuracy", "accurate", "acc", "akurasi"] },
   { id: "f1_score", label: "F1-Score", keywords: ["f1", "f1-score", "macro-f1", "macro f1"] },
-  { id: "precision", label: "Precision", keywords: ["precision"] },
-  { id: "recall", label: "Recall / Sensitivity", keywords: ["recall", "sensitivity"] },
+  { id: "precision", label: "Precision", keywords: ["precision", "presisi"] },
+  { id: "recall", label: "Recall / Sensitivity", keywords: ["recall", "sensitivity", "sensitivitas"] },
   { id: "false_positive", label: "False Positive Rate / Reduction", keywords: ["false positive", "false positives", "fp", "false alarm"] },
-  { id: "threshold", label: "Decision Threshold", keywords: ["threshold", "cutoff"] },
-  { id: "sample_size", label: "Sample / Dataset Size", keywords: ["samples", "sample", "participants", "respondents", "patients", "records", "trials"] },
+  { id: "threshold", label: "Decision Threshold", keywords: ["threshold", "cutoff", "ambang"] },
+  { id: "sample_size", label: "Sample / Dataset Size", keywords: ["samples", "sample", "participants", "respondents", "patients", "records", "trials", "sampel", "responden"] },
   { id: "cv_folds", label: "Cross-Validation Folds", keywords: ["fold", "folds"] },
-  { id: "latency", label: "Latency / Runtime", keywords: ["latency", "runtime", "ms", "millisecond", "milliseconds", "response time", "retrieval"] },
-  { id: "budget_cost", label: "Budget / Funding / Cost", keywords: ["budget", "funding", "grant", "cost", "expense", "allocation", "total cost", "equipment"] },
-  { id: "battery_power", label: "Battery / Runtime / Power", keywords: ["battery", "voltage", "watts", "mah", "runtime", "endurance"] },
-  { id: "mass_weight", label: "Robot / Prototype Weight", keywords: ["weight", "mass", "kg", "lbs", "pounds", "grams"] },
-  { id: "cycle_time", label: "Cycle Time / Speed", keywords: ["cycle", "seconds", "rpm", "speed", "throughput", "scoring"] },
-  { id: "outreach_reach", label: "Community Outreach Reach", keywords: ["outreach", "attendees", "schools", "workshops", "mentored", "volunteers", "students"] }
+  { id: "latency", label: "Latency / Runtime", keywords: ["latency", "runtime", "ms", "millisecond", "milliseconds", "response time", "retrieval", "latensi"] },
+  { id: "budget_cost", label: "Budget / Funding / Cost", keywords: ["budget", "funding", "grant", "cost", "expense", "allocation", "total cost", "equipment", "anggaran", "biaya", "dana"] },
+  { id: "battery_power", label: "Battery / Runtime / Power", keywords: ["battery", "voltage", "watts", "mah", "runtime", "endurance", "baterai"] },
+  { id: "mass_weight", label: "Robot / Prototype Weight", keywords: ["weight", "mass", "kg", "lbs", "pounds", "grams", "berat", "massa"] },
+  { id: "cycle_time", label: "Cycle Time / Speed", keywords: ["cycle", "seconds", "rpm", "speed", "throughput", "scoring", "kecepatan"] },
+  { id: "outreach_reach", label: "Community Outreach Reach", keywords: ["outreach", "attendees", "schools", "workshops", "mentored", "volunteers", "students", "mahasiswa", "siswa", "peserta"] }
 ];
 
 // Regex capturing structured numeric mentions with optional currency/unit markers
 // Note: `%` is a non-word character so it must NOT have a trailing `\b`!
-const NUM_CLAIM_RE = /(\$\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s*(?:%|(?:ms|kg|lbs|lb|watts|w|mah|sec|hours|hrs|rpm)\b)|\b0\.\d{2,4}\b|\b\d{2,6}(?=\s+(?:students|participants|samples|respondents|volunteers|schools|workshops|trials)\b))/gi;
+const NUM_CLAIM_RE = /(\$\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?|Rp\.?\s*\d{1,3}(?:[.,]\d{3})+|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s*(?:%|(?:ms|kg|lbs|lb|watts|w|mah|sec|hours|hrs|rpm)\b)|\b0\.\d{2,4}\b|\b\d{2,6}(?=\s+(?:student\s+)?(?:students|participants|samples|respondents|volunteers|schools|workshops|trials|sampel|responden|mahasiswa|siswa|peserta)\b))/gi;
 
 function parseNumericToken(raw) {
   const s = raw.trim();
   const low = s.toLowerCase();
   let unit = "count";
   if (s.startsWith("$")) unit = "usd";
+  else if (/^rp\.?\s*/i.test(s)) unit = "idr";
   else if (low.endsWith("%")) unit = "percent";
   else if (low.endsWith("ms")) unit = "ms";
   else if (/(?:kg|lbs|lb)$/.test(low)) unit = low.endsWith("kg") ? "kg" : "lb";
@@ -55,7 +56,12 @@ function parseNumericToken(raw) {
   else if (low.endsWith("rpm")) unit = "rpm";
   else if (/^0\.\d{2,4}$/.test(low)) unit = "ratio";
 
-  const numStr = s.replace(/[$,\s%a-zA-Z]+/g, "");
+  let numStr;
+  if (unit === "idr") {
+    numStr = s.replace(/^rp\.?\s*/i, "").replace(/[.,\s]/g, "");
+  } else {
+    numStr = s.replace(/[$,\s%a-zA-Z]+/g, "");
+  }
   const value = Number(numStr);
   if (!Number.isFinite(value)) return null;
   return { raw: s, value, unit };
@@ -246,7 +252,7 @@ export function auditDocumentsForContradictions(documents) {
 
       const deltaAbs = Math.abs(a.value - b.value);
       const deltaPct = (deltaAbs / Math.max(0.0001, Math.max(a.value, b.value))) * 100;
-      const severity = deltaPct >= 5 || a.unit === "percent" || a.unit === "usd" ? "high" : "medium";
+      const severity = deltaPct >= 5 || a.unit === "percent" || a.unit === "usd" || a.unit === "idr" ? "high" : "medium";
 
       // Prefer the thesis / notebook / report over slides as likely authoritative source
       const aIsSlide = a.docRole === "slides" || /slide|deck|pitch/i.test(a.docName);
@@ -260,6 +266,7 @@ export function auditDocumentsForContradictions(documents) {
 
       contradictions.push({
         id: `conflict_${contradictions.length + 1}`,
+        kind: "numeric",
         severity,
         metric: metricTitle,
         unit: a.unit,
@@ -268,13 +275,77 @@ export function auditDocumentsForContradictions(documents) {
             ? `${deltaAbs.toFixed(1)} percentage points`
             : a.unit === "usd"
               ? `$${Math.round(deltaAbs).toLocaleString("en-US")}`
-              : a.unit === "ratio"
-                ? deltaAbs.toFixed(3)
-                : `${deltaAbs.toFixed(deltaAbs % 1 === 0 ? 0 : 2)} (${deltaPct.toFixed(1)}%)`,
+              : a.unit === "idr"
+                ? `Rp ${Math.round(deltaAbs).toLocaleString("en-US")}`
+                : a.unit === "ratio"
+                  ? deltaAbs.toFixed(3)
+                  : `${deltaAbs.toFixed(deltaAbs % 1 === 0 ? 0 : 2)} (${deltaPct.toFixed(1)}%)`,
         claimA: draftClaim,
         claimB: primaryClaim,
         sharedKeywords: sharedKw.slice(0, 5),
         recommendedAction: `Verify whether ${primaryClaim.rawValue} in ${primaryClaim.location} is the audited figure, and update ${draftClaim.location} (currently ${draftClaim.rawValue}) before presenting.`
+      });
+    }
+  }
+
+  // Second pass: statistical significance & polarity contradictions across documents
+  // (e.g., slide claims "statistically significant (p < 0.05)" while report states "not statistically significant (p = 0.18)")
+  const sigClaims = [];
+  for (const doc of documents) {
+    for (const pg of doc.pages || []) {
+      for (const sentence of splitSentences(pg.text)) {
+        const low = sentence.toLowerCase();
+        const isNotSig =
+          /\b(?:not\s+statistically\s+significant|no\s+statistically\s+significant|not\s+significant\s+at|statistically\s+insignificant|tidak\s+signifikan)\b/i.test(low) ||
+          /\bp\s*(?:=|>|>=)\s*0\.(?:0[5-9]|[1-9]\d*)\b/i.test(low);
+        const isSig =
+          !isNotSig &&
+          (/\b(?:statistically\s+significant|signifikan\s+secara\s+statistik)\b/i.test(low) ||
+            /\bp\s*<\s*0\.0[0-5]\b/i.test(low));
+        if (isSig || isNotSig) {
+          const pMatch = sentence.match(/\bp\s*(?:<|>|>=|=)\s*0\.\d+/i);
+          sigClaims.push({
+            docName: doc.name,
+            docRole: doc.role || "reference",
+            page: pg.page,
+            unitLabel: pg.unitLabel || "Page",
+            location: `${doc.name} (${pg.unitLabel || "Page"} ${pg.page})`,
+            polarity: isSig ? "significant" : "not_significant",
+            rawValue: isSig
+              ? (pMatch ? `Significant (${pMatch[0]})` : "Statistically significant")
+              : (pMatch ? `Not significant (${pMatch[0]})` : "Not statistically significant"),
+            sentence
+          });
+        }
+      }
+    }
+  }
+  const seenSig = new Set();
+  for (let i = 0; i < sigClaims.length; i++) {
+    for (let j = i + 1; j < sigClaims.length; j++) {
+      const a = sigClaims[i];
+      const b = sigClaims[j];
+      if (a.docName === b.docName || a.polarity === b.polarity) continue;
+      const key = [a.docName, b.docName].sort().join("::sig");
+      if (seenSig.has(key)) continue;
+      seenSig.add(key);
+
+      const aIsSlide = a.docRole === "slides" || /slide|deck|pitch/i.test(a.docName);
+      const bIsSlide = b.docRole === "slides" || /slide|deck|pitch/i.test(b.docName);
+      const draftClaim = aIsSlide && !bIsSlide ? a : bIsSlide && !aIsSlide ? b : a;
+      const primaryClaim = draftClaim === a ? b : a;
+
+      contradictions.push({
+        id: `conflict_${contradictions.length + 1}`,
+        kind: "polarity",
+        severity: "high",
+        metric: "Statistical Significance Conclusion",
+        unit: "polarity",
+        deltaFormatted: "Opposite conclusion",
+        claimA: draftClaim,
+        claimB: primaryClaim,
+        sharedKeywords: ["statistical", "significance"],
+        recommendedAction: `Reconcile the statistical test conclusion: ${primaryClaim.location} reports "${primaryClaim.rawValue}", contradicting ${draftClaim.location} ("${draftClaim.rawValue}").`
       });
     }
   }
@@ -316,5 +387,56 @@ export function auditDocumentsForContradictions(documents) {
     contradictions,
     uncitedSlideClaims,
     claims
+  };
+}
+
+/**
+ * Deterministically patches the draft/slide claim to match the verified reference figure
+ * and returns a fresh cloned document array + structured before/after diff record.
+ */
+export function applyContradictionFix(documents, conflict) {
+  if (!conflict || !conflict.claimA || !conflict.claimB || conflict.kind === "polarity") {
+    return { documents, patch: null };
+  }
+  const targetDocName = conflict.claimA.docName;
+  const targetPage = conflict.claimA.page;
+  const oldVal = conflict.claimA.rawValue;
+  const newVal = conflict.claimB.rawValue;
+  let patched = false;
+  let beforeSnippet = conflict.claimA.sentence;
+  let afterSnippet = conflict.claimA.sentence;
+
+  const nextDocs = documents.map((doc) => {
+    if (doc.name !== targetDocName) return doc;
+    return {
+      ...doc,
+      pages: (doc.pages || []).map((pg) => {
+        if (pg.page !== targetPage || patched) return pg;
+        if (pg.text.includes(oldVal)) {
+          patched = true;
+          const updatedText = pg.text.replace(oldVal, newVal);
+          afterSnippet = beforeSnippet.replace(oldVal, newVal);
+          return { ...pg, text: updatedText };
+        }
+        return pg;
+      })
+    };
+  });
+
+  if (!patched) return { documents, patch: null };
+  return {
+    documents: nextDocs,
+    patch: {
+      id: `patch_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      metric: conflict.metric,
+      docName: targetDocName,
+      page: targetPage,
+      location: conflict.claimA.location,
+      sourceLocation: conflict.claimB.location,
+      beforeValue: oldVal,
+      afterValue: newVal,
+      beforeSnippet,
+      afterSnippet
+    }
   };
 }

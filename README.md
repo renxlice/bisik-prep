@@ -16,14 +16,14 @@ Existing tools either require uploading unpublished research to cloud servers, c
 ## What Bisik Prep Does
 
 1. **Cross-Document Contradiction Auditor (`src/auditor/contradiction-engine.mjs`):**
-   - Runs 100% locally in the browser (0 bytes uploaded) across up to 5 PDFs, Word `.docx` files (including native `word/charts/chart*.xml` embedded charts), and Markdown/TXT files.
-   - Extracts numeric claims (`%`, `$`, `ms`, `kg`, sample sizes, F1 ratios) with domain-aware context clustering and flags cross-file discrepancies with exact `[Document · Page/Slide]` anchors, numeric deltas, and severity ratings.
+   - Runs 100% locally in the browser (0 bytes uploaded) across up to 5 PowerPoint `.pptx` decks (native `ppt/slides/slide*.xml` tables + `ppt/charts/chart*.xml`), PDFs, Word `.docx` files (`word/charts/chart*.xml`), and Markdown/TXT files.
+   - Extracts multilingual (English and Indonesian) numeric claims (`%`, `$`, `Rp`, `ms`, `kg`, sample sizes, F1 ratios) plus statistical significance polarity contradictions (`p < 0.05` vs `not statistically significant`), flagging discrepancies with exact `[Document · Page/Slide]` anchors, deltas, and one-click **Sync Slide & Re-Audit** live diff patching with Undo.
    - Identifies uncited headline metrics on slides before judging day.
 2. **Offline Oral Rehearsal & Speech Pacing Coach (`src/rehearsal/speech-coach.mjs`):**
    - Automatically turns every flagged contradiction and uncited slide metric into timed examiner/judge pressure questions with zero API keys required.
-   - Uses browser **Web Speech API** (or typed practice) to evaluate speaking speed (WPM), filler words (`um`, `uh`, `like`, `basically`), verified-number grounding, and honest accountability.
-3. **One-Click Study Debrief & Anki Export (`src/export/study-exporter.mjs`):**
-   - Exports a ready-to-import **Anki UTF-8 `.csv` flashcard deck** and a **Markdown Pre-Presentation Fix Checklist** linked to exact document pages.
+   - Uses browser **Web Speech API** (or typed practice) with a visual **115-160 WPM Speaking Pace Gauge**, inline highlighted filler words (`um`, `uh`, `like`, `basically`), verified-number highlighting, and calm accountability scoring.
+3. **One-Click Study Debrief, Synced Slides & Anki Export (`src/export/study-exporter.mjs`):**
+   - Exports a ready-to-import **Anki UTF-8 `.csv` flashcard deck**, a **Markdown Pre-Presentation Fix Checklist**, **Synced Patched Slide Text (`.md`)**, and a structured **JSON Audit Report**.
 
 ## Quickstart & Reproducible Tests
 

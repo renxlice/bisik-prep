@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { reconstructPdfPageItems, parseOoxmlChartXml, parsePlainDocument } from "../src/parsers/document-parsers.mjs";
-import { auditDocumentsForContradictions } from "../src/auditor/contradiction-engine.mjs";
+import { reconstructPdfPageItems, parseOoxmlChartXml, parsePptxSlideXml, parsePlainDocument } from "../src/parsers/document-parsers.mjs";
+import { auditDocumentsForContradictions, applyContradictionFix } from "../src/auditor/contradiction-engine.mjs";
 import { generatePracticeQuestions, evaluateRehearsalResponse } from "../src/rehearsal/speech-coach.mjs";
-import { buildAnkiCsv, buildRevisionChecklistMarkdown } from "../src/export/study-exporter.mjs";
+import { buildAnkiCsv, buildRevisionChecklistMarkdown, buildSyncedPatchMarkdown, buildAuditJsonReport } from "../src/export/study-exporter.mjs";
 import { loadThesisDefenseSample, loadCommunityRoboticsSample, THESIS_CHART_XML } from "../src/samples/student-corpora.mjs";
 
 test("reconstructPdfPageItems preserves multi-column table alignment from out-of-order PDF items", () => {
@@ -108,4 +108,91 @@ test("study exporter produces valid Anki CSV and Markdown revision checklist", (
   const md = buildRevisionChecklistMarkdown(report, questions, pack.title);
   assert.ok(md.includes("# Undergraduate Thesis Defense Pack"));
   assert.ok(md.includes("- [ ] **[HIGH]"));
+});
+
+test("parsePptxSlideXml extracts PowerPoint paragraphs and DrawingML tables cleanly", () => {
+  const slideXml = `<?xml version="1.0" encoding="UTF-8"?>
+    <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <p:cSld><p:spTree>
+        <p:sp><p:txBody><a:p><a:r><a:t>Grant Budget Summary</a:t></a:r></a:p></p:txBody></p:sp>
+        <p:graphicFrame><a:graphic><a:graphicData><a:tbl>
+          <a:tr><a:tc><a:txBody><a:p><a:r><a:t>Item</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Budget</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+          <a:tr><a:tc><a:txBody><a:p><a:r><a:t>Total Grant</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>$3,100</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+        </a:tbl></a:graphicData></a:graphic></p:graphicFrame>
+      </p:spTree></p:cSld>
+    </p:sld>`;
+  const text = parsePptxSlideXml(slideXml);
+  assert.ok(text.includes("Grant Budget Summary"));
+  assert.ok(text.includes("Total Grant | $3,100"));
+});
+
+test("auditDocumentsForContradictions flags statistical significance polarity contradictions", () => {
+  const reportDoc = parsePlainDocument(
+    "Thesis-Chapter4.pdf",
+    "[Page 55]\nPaired t-test confirmed the accuracy difference was not statistically significant (p = 0.18).",
+    "reference"
+  );
+  const slideDoc = parsePlainDocument(
+    "Defense-Slides.pptx",
+    "[Slide 12]\nOur tuned model achieved a statistically significant improvement (p < 0.05).",
+    "slides"
+  );
+  const report = auditDocumentsForContradictions([reportDoc, slideDoc]);
+  const pol = report.contradictions.find((c) => c.kind === "polarity");
+  assert.ok(pol, "Must detect statistical significance polarity conflict");
+  assert.equal(pol.severity, "high");
+  assert.equal(pol.metric, "Statistical Significance Conclusion");
+});
+
+test("auditDocumentsForContradictions supports Indonesian academic metrics and Rupiah budgets", () => {
+  const skripsi = parsePlainDocument(
+    "Skripsi-Bab4.pdf",
+    "[Page 48]\nTabel 4.2 mencatat akurasi validasi sebesar 91.8% dengan total anggaran Rp 2.450.000.",
+    "reference"
+  );
+  const slide = parsePlainDocument(
+    "Slide-Sidang.pptx",
+    "[Slide 9]\nRingkasan hasil menunjukkan akurasi mencapai 94.2% dan anggaran kegiatan Rp 3.100.000.",
+    "slides"
+  );
+  const report = auditDocumentsForContradictions([skripsi, slide]);
+  assert.ok(report.contradictions.some((c) => c.unit === "percent" && c.claimA.rawValue === "94.2%" && c.claimB.rawValue === "91.8%"));
+  assert.ok(report.contradictions.some((c) => c.unit === "idr" && c.claimA.rawValue === "Rp 3.100.000" && c.claimB.rawValue === "Rp 2.450.000"));
+});
+
+test("applyContradictionFix patches all Thesis conflicts deterministically and raises readiness score", () => {
+  const pack = loadThesisDefenseSample();
+  let docs = pack.documents;
+  let report = auditDocumentsForContradictions(docs);
+  const initialScore = report.summary.readinessScore;
+  const patches = [];
+
+  for (let guard = 0; guard < 5 && report.contradictions.length > 0; guard++) {
+    const res = applyContradictionFix(docs, report.contradictions[0]);
+    assert.ok(res.patch, "Expected valid patch object");
+    docs = res.documents;
+    patches.push(res.patch);
+    report = auditDocumentsForContradictions(docs);
+  }
+
+  assert.equal(report.summary.contradictionsFound, 0);
+  assert.equal(patches.length, 3);
+  assert.ok(report.summary.readinessScore > initialScore + 35, `Score should climb significantly (${initialScore} -> ${report.summary.readinessScore})`);
+});
+
+test("buildSyncedPatchMarkdown and buildAuditJsonReport produce valid export artifacts", () => {
+  const pack = loadThesisDefenseSample();
+  const initialReport = auditDocumentsForContradictions(pack.documents);
+  const { documents: patchedDocs, patch } = applyContradictionFix(pack.documents, initialReport.contradictions[0]);
+  const updatedReport = auditDocumentsForContradictions(patchedDocs);
+
+  const patchMd = buildSyncedPatchMarkdown(patchedDocs, [patch], pack.title);
+  assert.ok(patchMd.includes("Applied Fixes: 1"));
+  assert.ok(patchMd.includes(patch.beforeValue) && patchMd.includes(patch.afterValue));
+
+  const jsonStr = buildAuditJsonReport(updatedReport, [patch], pack.title);
+  const parsed = JSON.parse(jsonStr);
+  assert.equal(parsed.tool, "Bisik Prep");
+  assert.equal(parsed.appliedPatchesCount, 1);
+  assert.equal(parsed.summary.contradictionsFound, initialReport.summary.contradictionsFound - 1);
 });

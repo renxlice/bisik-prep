@@ -50,9 +50,9 @@
           </div>
         </div>
         <label id="drop-zone" class="drop-zone" for="file-input">
-          <input id="file-input" type="file" multiple accept=".pdf,.docx,.txt,.md" hidden />
-          <span class="dz-main">Or drop your own local <strong>.pdf</strong>, <strong>.docx</strong>, or <strong>.md/.txt</strong> files here</span>
-          <span class="dz-sub">Parsed locally via coordinate pdf.js tables &amp; native OOXML word/charts/*.xml · Never leaves your device</span>
+          <input id="file-input" type="file" multiple accept=".pptx,.pdf,.docx,.txt,.md" hidden />
+          <span class="dz-main">Or drop your own local <strong>.pptx</strong>, <strong>.pdf</strong>, <strong>.docx</strong>, or <strong>.md/.txt</strong> files here</span>
+          <span class="dz-sub">Parsed locally via native PPTX XML, pdf.js tables &amp; OOXML word/charts/*.xml · Never leaves your device</span>
         </label>
         <div id="upload-status" class="upload-status" aria-live="polite"></div>
       </div>
@@ -89,6 +89,8 @@
             <button class="chip" data-sev="medium" type="button">Medium</button>
           </div>
         </div>
+
+        <div id="applied-patches-bar" class="patch-bar hidden" aria-live="polite"></div>
 
         <div id="contradiction-list" class="conflict-list"></div>
 
@@ -149,6 +151,8 @@
           <div class="export-btns">
             <button id="btn-dl-anki" class="btn btn-primary" type="button">Download Anki Deck (.csv)</button>
             <button id="btn-dl-md" class="btn btn-secondary" type="button">Download Fix Checklist (.md)</button>
+            <button id="btn-dl-patch" class="btn btn-secondary" type="button">Download Synced Slides (.md)</button>
+            <button id="btn-dl-json" class="btn btn-ghost" type="button">Export Audit JSON</button>
           </div>
         </div>
 

@@ -67,3 +67,54 @@ export function buildRevisionChecklistMarkdown(auditReport, questions, title = "
 
   return lines.join("\n") + "\n";
 }
+
+/**
+ * Generates a clean before/after Sync Patch & corrected draft text export after applying live fixes.
+ */
+export function buildSyncedPatchMarkdown(documents, appliedPatches, title = "Bisik Prep Synced Slides") {
+  const lines = [
+    `# ${title}`,
+    "",
+    `Applied Fixes: ${appliedPatches.length}`,
+    ""
+  ];
+  if (appliedPatches.length === 0) {
+    lines.push("No fixes applied yet. Click 'Sync slide to verified value' on any conflict card in Tab 1 to generate a verified diff patch.");
+    return lines.join("\n") + "\n";
+  }
+  lines.push("## Applied Cross-Document Diff Log", "");
+  for (const p of appliedPatches) {
+    lines.push(`- **${p.metric}** at ${p.location}: replaced \`${p.beforeValue}\` with verified \`${p.afterValue}\` (source: ${p.sourceLocation})`);
+  }
+  const patchedDocNames = new Set(appliedPatches.map((p) => p.docName));
+  lines.push("", "## Synced Draft Text (Ready to Copy Back to Slides)", "");
+  for (const doc of documents) {
+    if (!patchedDocNames.has(doc.name)) continue;
+    lines.push(`### ${doc.name}`, "");
+    for (const pg of doc.pages || []) {
+      lines.push(`[${pg.unitLabel || "Slide"} ${pg.page}]`);
+      lines.push(pg.text, "");
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+/**
+ * Exports a structured JSON audit artifact for reproducibility or CI integration.
+ */
+export function buildAuditJsonReport(auditReport, appliedPatches = [], title = "Bisik Prep Audit") {
+  return JSON.stringify(
+    {
+      tool: "Bisik Prep",
+      scenario: title,
+      privacy: "100% local in-browser (0 bytes uploaded)",
+      summary: auditReport.summary,
+      appliedPatchesCount: appliedPatches.length,
+      appliedPatches,
+      contradictions: auditReport.contradictions,
+      uncitedSlideClaims: auditReport.uncitedSlideClaims
+    },
+    null,
+    2
+  ) + "\n";
+}

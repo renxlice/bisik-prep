@@ -147,6 +147,45 @@ export function parseOoxmlChartXml(chartXmlText, fallbackTitle = "Embedded Chart
 }
 
 /**
+ * Lossless parser for PowerPoint OOXML slide files (`ppt/slides/slide*.xml`).
+ * Preserves multi-column DrawingML tables (`<a:tr>` / `<a:tc>`) with ` | ` separators
+ * and extracts every `<a:p>` text run cleanly without DOM dependencies.
+ */
+export function parsePptxSlideXml(slideXmlText) {
+  const xml = String(slideXmlText || "");
+  if (!xml || xml.length > 5 * 1024 * 1024) return "";
+
+  const readParagraphs = (fragment) =>
+    extractXmlBlocks(fragment, "a:p")
+      .map((pBlock) =>
+        extractXmlBlocks(pBlock, "a:t")
+          .map((t) => decodeXmlEntities(t))
+          .join("")
+          .replace(/[ \t]+/g, " ")
+          .trim()
+      )
+      .filter(Boolean);
+
+  const lines = [];
+
+  // Extract table rows with pipe-separated cells so slide data tables keep column structure
+  const withoutTables = xml.replace(/<a:tbl\b[^>]*>([\s\S]*?)<\/a:tbl>/g, (_, tblBody) => {
+    const trBlocks = extractXmlBlocks(tblBody, "a:tr");
+    for (const tr of trBlocks) {
+      const cells = extractXmlBlocks(tr, "a:tc")
+        .map((tc) => readParagraphs(tc).join(" ").trim())
+        .filter(Boolean);
+      if (cells.length > 0) lines.push(cells.join(" | "));
+    }
+    return " ";
+  });
+
+  // Extract non-table text shapes/paragraphs in slide order
+  const bodyLines = readParagraphs(withoutTables);
+  return [...bodyLines, ...lines].join("\n").trim();
+}
+
+/**
  * Parses raw text or Markdown into normalized page objects for auditing.
  * Supports explicit `[Page N]` / `[Slide N]` / `[Halaman N/M]` markers or chunks by ~1,200 chars.
  */
