@@ -261,8 +261,8 @@ function renderContradictions() {
   } else {
     container.innerHTML = list
       .map(
-        (c) => `
-      <article class="conflict-card ${c.severity}">
+        (c, idx) => `
+      <article class="conflict-card ${c.severity}" style="--cd: ${Math.min(idx, 5) * 55}ms;">
         <div class="cc-top">
           <div class="cc-title">${escapeHtml(c.metric)}</div>
           <div class="cc-tags">
@@ -409,7 +409,7 @@ function scoreDelivery(forcedDuration = null) {
       <div class="pace-labels"><span>Slow (70)</span><span class="pace-ideal-lbl">Ideal defense zone (115-160 WPM)</span><span>Fast (210+)</span></div>
       <div class="pace-track">
         <div class="pace-zone"></div>
-        <div class="pace-pin" style="left:${pinPct}%;" title="${res.wpm} WPM"></div>
+        <div class="pace-pin" id="pace-pin-live" style="left:0%;" title="${res.wpm} WPM"></div>
       </div>
     </div>
     <div class="annotated-wrap">
@@ -418,6 +418,10 @@ function scoreDelivery(forcedDuration = null) {
     </div>
     <ul class="cf-tips">${res.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>
   `;
+  requestAnimationFrame(() => {
+    const pin = $("pace-pin-live");
+    if (pin) pin.style.left = `${pinPct}%`;
+  });
 }
 
 function stopVoiceVisualizer() {
@@ -930,8 +934,153 @@ document.querySelectorAll(".btn-copy").forEach((btn) => {
   });
 });
 
+// Interactive 5-Step Spotlight Guided Tour (works on desktop + mobile bottom sheet)
+function initGuidedTour() {
+  const backdrop = $("tour-backdrop");
+  const spotlight = $("tour-spotlight");
+  const card = $("tour-card");
+  const pill = $("tour-step-pill");
+  const titleEl = $("tour-title");
+  const bodyEl = $("tour-body");
+  const fillEl = $("tour-progress-fill");
+  const prevBtn = $("tour-prev");
+  const nextBtn = $("tour-next");
+  const skipBtn = $("tour-skip");
+  const closeBtn = $("tour-close");
+  if (!card || !spotlight) return;
+
+  const steps = [
+    {
+      target: "#studio-intake",
+      tab: "audit",
+      title: "Pick a student scenario or upload your files",
+      body: "A real Undergraduate Thesis sample is preloaded so you can try everything right away. You can switch to the Robotics Grant pack or drop 2 to 5 of your own .pptx, .pdf, or .docx files locally."
+    },
+    {
+      target: "#vault-strip",
+      tab: "audit",
+      title: "Watch your Slide Readiness Ring",
+      body: "Readiness starts at 46/100 because the sample slide deck disagrees with the thesis report in 3 places. Every mismatch you fix makes this ring climb toward 100/100 in real time."
+    },
+    {
+      target: "#contradiction-list",
+      tab: "audit",
+      title: "Compare numbers and click Sync slide",
+      body: "Each card places your draft slide on the left and your verified report on the right. Click Sync slide to patch the slide locally with a live before/after diff and one-click Undo."
+    },
+    {
+      target: "#rehearsal-stage",
+      tab: "rehearsal",
+      title: "Practice answering tough judge questions",
+      body: "Every flagged conflict automatically becomes a timed oral Q&A drill. Speak aloud or click Insert sample calm answer to see your WPM pace gauge and highlighted filler words."
+    },
+    {
+      target: "#export-panel-head",
+      tab: "export",
+      title: "Export Anki cards and your synced slides",
+      body: "Download ready-to-import Anki flashcards (.csv), a Markdown fix checklist, your Synced Slides (.md), or a JSON audit report. Zero bytes ever leave your device."
+    }
+  ];
+
+  let active = false;
+  let idx = 0;
+
+  const positionSpotlight = () => {
+    if (!active) return;
+    const step = steps[idx];
+    const target = document.querySelector(step.target);
+    if (!target) return;
+    const r = target.getBoundingClientRect();
+    const pad = 8;
+    const top = Math.max(8, r.top - pad);
+    const left = Math.max(6, r.left - pad);
+    const width = Math.min(window.innerWidth - left - 6, r.width + pad * 2);
+    const height = Math.min(window.innerHeight - top - 8, Math.max(64, r.height + pad * 2));
+
+    spotlight.style.top = `${top}px`;
+    spotlight.style.left = `${left}px`;
+    spotlight.style.width = `${width}px`;
+    spotlight.style.height = `${height}px`;
+
+    // On desktop (> 640px), position the coach card intelligently below or above spotlight
+    if (window.innerWidth > 640) {
+      const cardH = card.offsetHeight || 220;
+      const cardW = card.offsetWidth || 380;
+      const spaceBelow = window.innerHeight - (top + height);
+      const cardTop = spaceBelow >= cardH + 20
+        ? top + height + 14
+        : Math.max(16, top - cardH - 14);
+      const cardLeft = Math.max(16, Math.min(window.innerWidth - cardW - 16, left));
+      card.style.top = `${cardTop}px`;
+      card.style.left = `${cardLeft}px`;
+      card.style.bottom = "auto";
+    }
+  };
+
+  const renderStep = () => {
+    const step = steps[idx];
+    if (step.tab) switchTab(step.tab);
+    pill.textContent = `Step ${idx + 1} of ${steps.length}`;
+    titleEl.textContent = step.title;
+    bodyEl.textContent = step.body;
+    fillEl.style.width = `${Math.round(((idx + 1) / steps.length) * 100)}%`;
+    prevBtn.disabled = idx === 0;
+    nextBtn.textContent = idx === steps.length - 1 ? "Done" : "Next step";
+
+    const target = document.querySelector(step.target);
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(positionSpotlight, 320);
+      setTimeout(positionSpotlight, 560);
+    }
+    positionSpotlight();
+  };
+
+  const openTour = () => {
+    active = true;
+    idx = 0;
+    backdrop?.classList.remove("hidden");
+    spotlight.classList.remove("hidden");
+    card.classList.remove("hidden");
+    renderStep();
+  };
+
+  const closeTour = () => {
+    active = false;
+    backdrop?.classList.add("hidden");
+    spotlight.classList.add("hidden");
+    card.classList.add("hidden");
+  };
+
+  ["btn-nav-tour", "btn-mobile-tour", "btn-hero-tour", "btn-steps-tour", "btn-studio-tour"].forEach((id) => {
+    $(id)?.addEventListener("click", openTour);
+  });
+  prevBtn?.addEventListener("click", () => { if (idx > 0) { idx -= 1; renderStep(); } });
+  nextBtn?.addEventListener("click", () => {
+    if (idx < steps.length - 1) { idx += 1; renderStep(); }
+    else { closeTour(); showToast("Tour complete · Try clicking Sync slide below"); }
+  });
+  skipBtn?.addEventListener("click", closeTour);
+  closeBtn?.addEventListener("click", closeTour);
+  backdrop?.addEventListener("click", closeTour);
+
+  document.addEventListener("keydown", (e) => {
+    if (!active) return;
+    if (e.key === "Escape") closeTour();
+    else if (e.key === "ArrowRight") nextBtn?.click();
+    else if (e.key === "ArrowLeft" && idx > 0) prevBtn?.click();
+  });
+  window.addEventListener("resize", () => { if (active) positionSpotlight(); }, { passive: true });
+  window.addEventListener("scroll", () => { if (active) positionSpotlight(); }, { passive: true });
+
+  $("btn-dismiss-banner")?.addEventListener("click", () => {
+    $("beginner-banner")?.classList.add("hidden");
+  });
+}
+
 // Boot studio immediately with Undergraduate Thesis Defense sample
 initHeroStudio();
 initScrollChoreography();
+initGuidedTour();
 const initial = loadThesisDefenseSample();
 runAuditAndRender(initial.documents, initial.title, false);
