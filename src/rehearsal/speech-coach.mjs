@@ -1,19 +1,19 @@
 /**
- * Bisik Prep — Offline Examiner Pressure Simulator & Speech Pacing Coach
+ * Bisik Prep: Offline Examiner Pressure Simulator & Speech Pacing Coach
  * Engineered from scratch for Cosmo Hacks 2026.
  *
  * Works 100% locally with ZERO API keys:
  *   1. Synthesizes sharp examiner / committee questions directly from audited contradictions
  *      and quantitative claims, anchored to exact [Document · Page] sources.
- *   2. Evaluates spoken or typed rehearsal answers for:
- *      - Speaking pace (WPM — optimal oral defense target: 120 to 155 WPM)
- *      - Hesitation / filler words ("um", "uh", "like", "basically", "actually", "you know")
+ *   2. Evaluates spoken or typed rehearsal answers (English & Bahasa Indonesia) for:
+ *      - Speaking pace (WPM, optimal oral defense target: 115 to 160 WPM)
+ *      - Hesitation / filler words ("um", "uh", "like", "basically", "eee", "anu", "kayak")
  *      - Evidence & honesty check (did the presenter cite the verified figure & page rather than bluffing?)
  */
 
 const FILLER_PATTERNS = [
-  /\b(um+|uh+|er+|ah+|hmm+)\b/gi,
-  /\b(like|basically|actually|literally|honestly|sort of|kind of|you know|i mean)\b/gi
+  /\b(um+|uh+|er+|ah+|hmm+|eee+|em+|anu)\b/gi,
+  /\b(like|basically|actually|literally|honestly|sort of|kind of|you know|i mean|kayak|gitu|maksudnya|sebenernya|sebenarnya)\b/gi
 ];
 
 /**
@@ -102,7 +102,7 @@ export function evaluateRehearsalResponse(transcript, durationSec, question) {
 
   const acknowledgedHonesty =
     question?.category !== "Contradiction Trap" ||
-    /\b(thank|catch|catching|correct|update|revise|revision|earlier|draft|mismatch|discrepancy|verified|accurate|fix|apolog)\b/i.test(
+    /\b(thank|catch|catching|correct|update|revise|revision|earlier|draft|mismatch|discrepancy|verified|accurate|fix|apolog|terima kasih|ralat|revisi|perbarui|sesuai|koreksi|terverifikasi|maaf|selisih|berbeda)\b/i.test(
       low
     );
 

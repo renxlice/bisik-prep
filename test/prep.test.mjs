@@ -243,3 +243,47 @@ test("parsePptxSlideXml decodes entities cleanly and never executes injected scr
   );
   assert.ok(csv.startsWith("Front,Back,Tags\n"));
 });
+
+test("evaluateRehearsalResponse supports Bahasa Indonesia accountability and detects Indonesian fillers", () => {
+  const sample = loadThesisDefenseSample();
+  const report = auditDocumentsForContradictions(sample.documents);
+  const questions = generatePracticeQuestions(report);
+  const qAcc = questions.find((q) => q.expectedNumbers.includes("91.8%"));
+  assert.ok(qAcc, "Expected 91.8% contradiction question");
+
+  const calmId = evaluateRehearsalResponse(
+    "Terima kasih atas koreksinya. Angka yang terverifikasi pada laporan utama kami adalah 91.8%. Nilai 94.2% pada slide berasal dari draf revisi sebelumnya, dan akan segera saya perbarui agar seluruh dokumen sesuai.",
+    16,
+    qAcc
+  );
+  assert.equal(calmId.citedVerifiedFigure, true);
+  assert.equal(calmId.acknowledgedHonesty, true);
+  assert.equal(calmId.fillerCount, 0);
+  assert.ok(calmId.totalScore >= 90, `Expected calm Indonesian score >= 90, got ${calmId.totalScore}`);
+
+  const fillerId = evaluateRehearsalResponse(
+    "Eee anu kayak maksudnya gitu sih sebenarnya angkanya 94.2% aja.",
+    6,
+    qAcc
+  );
+  assert.ok(fillerId.fillerCount >= 4, `Expected >= 4 Indonesian fillers, got ${fillerId.fillerCount}`);
+  assert.ok(fillerId.totalScore < calmId.totalScore);
+});
+
+test("selective exact-item undo replay restores only the chosen conflict while preserving later fixes", () => {
+  const sample = loadThesisDefenseSample();
+  const initial = auditDocumentsForContradictions(sample.documents);
+  const c0 = initial.contradictions[0];
+  const r1 = applyContradictionFix(sample.documents, c0);
+  const mid = auditDocumentsForContradictions(r1.documents);
+  const c1 = mid.contradictions[0];
+  const r2 = applyContradictionFix(r1.documents, c1);
+  assert.equal(auditDocumentsForContradictions(r2.documents).contradictions.length, 1);
+
+  // Undo ONLY c0 by replaying c1 onto original documents
+  const replayed = applyContradictionFix(sample.documents, c1);
+  const afterUndo = auditDocumentsForContradictions(replayed.documents);
+  assert.equal(afterUndo.contradictions.length, 2);
+  assert.ok(afterUndo.contradictions.some((c) => c.claimB.rawValue === c0.claimB.rawValue), "Original c0 should be restored");
+  assert.ok(!afterUndo.contradictions.some((c) => c.claimB.rawValue === c1.claimB.rawValue), "Later fix c1 must stay synced");
+});

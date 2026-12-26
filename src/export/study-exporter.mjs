@@ -1,5 +1,5 @@
 /**
- * Bisik Prep — Study Debrief, Revision Checklist & Anki Flashcard Exporter
+ * Bisik Prep: Study Debrief, Revision Checklist & Anki Flashcard Exporter
  * Turns audited cross-document contradictions and examiner practice prompts into
  * portable study artifacts with exact page anchors.
  */
@@ -79,7 +79,7 @@ export function buildSyncedPatchMarkdown(documents, appliedPatches, title = "Bis
     ""
   ];
   if (appliedPatches.length === 0) {
-    lines.push("No fixes applied yet. Click 'Sync slide to verified value' on any conflict card in Tab 1 to generate a verified diff patch.");
+    lines.push("No fixes applied yet. Click 'Sync' on any issue in Tab 1 (Review issues) to generate a verified diff patch.");
     return lines.join("\n") + "\n";
   }
   lines.push("## Applied Cross-Document Diff Log", "");

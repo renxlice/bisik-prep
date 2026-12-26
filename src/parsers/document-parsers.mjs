@@ -1,5 +1,5 @@
 /**
- * Bisik Prep — Local-First Multi-Format Document Parsers
+ * Bisik Prep: Local-First Multi-Format Document Parsers
  * Runs 100% inside the student's browser or Node.js with zero cloud uploads.
  *
  * Supports:

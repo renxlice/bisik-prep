@@ -20,6 +20,7 @@ const state = {
   originalDocuments: [],
   documents: [],
   appliedPatches: [],
+  appliedPatchRecords: [],
   undoStack: [],
   report: null,
   questions: [],
@@ -28,6 +29,11 @@ const state = {
   selectedQueueIdx: 0,
   displayedScore: 0,
   scoreRaf: null,
+  isRehearsing: false,
+  rehearsalSessionId: 0,
+  speechLang: "en-US",
+  speechActive: false,
+  speechRestarts: 0,
   recognition: null,
   timerInterval: null,
   elapsedSec: 0,
@@ -154,6 +160,7 @@ function runAuditAndRender(documents, title, isCustomUpload = false, preservePat
   if (!preservePatchHistory) {
     state.originalDocuments = documents;
     state.appliedPatches = [];
+    state.appliedPatchRecords = [];
     state.undoStack = [];
     state.queueView = "conflicts";
     state.selectedQueueIdx = 0;
@@ -307,13 +314,14 @@ function renderEditorialWorkbench() {
         let docs = state.documents;
         let rep = state.report;
         let count = 0;
-        for (let guard = 0; guard < 10; guard++) {
+        for (let guard = 0; guard < 60; guard++) {
           const nextConflict = rep.contradictions.find((c) => c.kind !== "polarity");
           if (!nextConflict) break;
           const res = applyContradictionFix(docs, nextConflict);
           if (!res.patch) break;
           state.undoStack.push(docs);
           state.appliedPatches.push(res.patch);
+          state.appliedPatchRecords.push({ conflict: nextConflict, patch: res.patch });
           docs = res.documents;
           rep = auditDocumentsForContradictions(docs);
           count += 1;
@@ -447,6 +455,7 @@ function renderProofStage(activeList, stageEl) {
         if (!res.patch) return;
         state.undoStack.push(state.documents);
         state.appliedPatches.push(res.patch);
+        state.appliedPatchRecords.push({ conflict: c, patch: res.patch });
         // Keep focus cleanly on next unresolved conflict (or synced item if none left)
         state.selectedQueueIdx = 0;
         runAuditAndRender(res.documents, state.scenarioTitle, state.isCustomUpload, true);
@@ -509,12 +518,31 @@ function renderProofStage(activeList, stageEl) {
         ${pagerHtml}`;
 
       $("btn-proof-undo")?.addEventListener("click", () => {
-        if (state.undoStack.length === 0) return;
-        const prevDocs = state.undoStack.pop();
-        state.appliedPatches.pop();
+        const targetIdx = item.patchIndex;
+        if (targetIdx < 0 || targetIdx >= state.appliedPatchRecords.length) return;
+        const removed = state.appliedPatchRecords[targetIdx];
+        const remainingRecords = state.appliedPatchRecords.filter((_, i) => i !== targetIdx);
+
+        // Replay remaining patches deterministically onto originalDocuments so exact-item Undo never drifts
+        let rebuiltDocs = state.originalDocuments;
+        const nextPatches = [];
+        const nextRecords = [];
+        const nextUndo = [];
+        for (const rec of remainingRecords) {
+          const res = applyContradictionFix(rebuiltDocs, rec.conflict);
+          if (res.patch) {
+            nextUndo.push(rebuiltDocs);
+            nextPatches.push(res.patch);
+            nextRecords.push({ conflict: rec.conflict, patch: res.patch });
+            rebuiltDocs = res.documents;
+          }
+        }
+        state.undoStack = nextUndo;
+        state.appliedPatches = nextPatches;
+        state.appliedPatchRecords = nextRecords;
         state.selectedQueueIdx = 0;
-        runAuditAndRender(prevDocs, state.scenarioTitle, state.isCustomUpload, true);
-        showToast("Undid last slide fix");
+        runAuditAndRender(rebuiltDocs, state.scenarioTitle, state.isCustomUpload, true);
+        showToast(`Undid ${removed.patch.metric} fix (${removed.patch.afterValue} -> ${removed.patch.beforeValue})`);
       });
       $("btn-proof-export-jump")?.addEventListener("click", () => switchTab("export"));
     }
@@ -619,7 +647,7 @@ function buildAnnotatedTranscriptHtml(rawText, expectedNumbers = []) {
     html = html.replace(new RegExp(escNum, "gi"), (m) => `<mark class="cite-mark">${m}</mark>`);
   }
   html = html.replace(
-    /\b(um+|uh+|er+|ah+|hmm+|like|basically|actually|literally|honestly|sort of|kind of|you know|i mean)\b/gi,
+    /\b(um+|uh+|er+|ah+|hmm+|eee+|em+|anu|like|basically|actually|literally|honestly|sort of|kind of|you know|i mean|kayak|gitu|maksudnya|sebenernya|sebenarnya)\b/gi,
     (m) => `<mark class="filler-mark">${m}</mark>`
   );
   return html;
@@ -666,6 +694,15 @@ function scoreDelivery(forcedDuration = null) {
   });
 }
 
+function setVoiceBarState(label, isTimerOnly = false) {
+  const bar = $("voice-meter-bar");
+  const lbl = $("vm-rec-label");
+  if (!bar) return;
+  bar.classList.remove("hidden");
+  bar.classList.toggle("is-timer-only", isTimerOnly);
+  if (lbl) lbl.textContent = label;
+}
+
 function stopVoiceVisualizer() {
   if (state.audioRaf) { cancelAnimationFrame(state.audioRaf); state.audioRaf = null; }
   if (state.audioStream) {
@@ -673,22 +710,40 @@ function stopVoiceVisualizer() {
     state.audioStream = null;
   }
   if (state.audioCtx) { try { state.audioCtx.close(); } catch (_) {} state.audioCtx = null; }
-  $("voice-meter-bar")?.classList.add("hidden");
+  const bar = $("voice-meter-bar");
+  if (bar) {
+    bar.classList.add("hidden");
+    bar.classList.remove("is-timer-only");
+    bar.querySelectorAll("i").forEach((b) => { b.style.transform = "scaleY(0.5)"; });
+  }
 }
 
-async function startVoiceVisualizer() {
+async function startVoiceVisualizer(sessionId) {
   const bar = $("voice-meter-bar");
   const barsWrap = $("voice-bars");
   if (!bar || !barsWrap) return;
-  bar.classList.remove("hidden");
   const bars = Array.from(barsWrap.querySelectorAll("i"));
 
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (navigator.mediaDevices?.getUserMedia && AudioCtx) {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true }
+      });
+      // Guard against fast stop/tab-switch race while mic permission prompt was pending
+      if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) {
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+        return;
+      }
       state.audioStream = stream;
       const ctx = new AudioCtx();
+      if (ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
+      if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) {
+        try { ctx.close(); } catch (_) {}
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+        state.audioStream = null;
+        return;
+      }
       state.audioCtx = ctx;
       const src = ctx.createMediaStreamSource(stream);
       const analyser = ctx.createAnalyser();
@@ -696,7 +751,7 @@ async function startVoiceVisualizer() {
       src.connect(analyser);
       const data = new Uint8Array(analyser.frequencyBinCount);
       const tick = () => {
-        if (!state.audioCtx) return;
+        if (!state.isRehearsing || !state.audioCtx || sessionId !== state.rehearsalSessionId) return;
         analyser.getByteFrequencyData(data);
         for (let i = 0; i < bars.length; i++) {
           const level = (data[i + 1] || 0) / 255;
@@ -706,15 +761,22 @@ async function startVoiceVisualizer() {
       };
       state.audioRaf = requestAnimationFrame(tick);
       return;
-    } catch (_) {}
+    } catch (_) {
+      // Fall through cleanly without interrupting SpeechRecognition or timer
+    }
   }
 
   let phase = 0;
   const fallbackTick = () => {
-    phase += 0.14;
-    for (let i = 0; i < bars.length; i++) {
-      const s = 0.65 + 0.55 * Math.abs(Math.sin(phase + i * 0.45));
-      bars[i].style.transform = `scaleY(${s.toFixed(2)})`;
+    if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) return;
+    if (state.speechActive) {
+      phase += 0.14;
+      for (let i = 0; i < bars.length; i++) {
+        const s = 0.6 + 0.5 * Math.abs(Math.sin(phase + i * 0.45));
+        bars[i].style.transform = `scaleY(${s.toFixed(2)})`;
+      }
+    } else {
+      for (let i = 0; i < bars.length; i++) bars[i].style.transform = "scaleY(0.45)";
     }
     state.audioRaf = requestAnimationFrame(fallbackTick);
   };
@@ -723,58 +785,147 @@ async function startVoiceVisualizer() {
 
 function startRehearsal() {
   stopRehearsal(false);
+  state.rehearsalSessionId += 1;
+  const sessionId = state.rehearsalSessionId;
+  state.isRehearsing = true;
+  state.speechActive = false;
+  state.speechRestarts = 0;
   state.elapsedSec = 0;
+
+  const q = state.questions[state.activeQuestionIdx];
+  const targetSec = q?.targetSeconds || 45;
+  $("active-q-timer").textContent = `00:00 / ${formatSec(targetSec)}`;
   $("coach-feedback").classList.add("hidden");
   $("btn-mic").disabled = true;
   $("btn-stop-mic").disabled = false;
 
-  const q = state.questions[state.activeQuestionIdx];
   state.timerInterval = setInterval(() => {
+    if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) return;
     state.elapsedSec += 1;
-    $("active-q-timer").textContent = `${formatSec(state.elapsedSec)} / ${formatSec(q?.targetSeconds || 45)}`;
+    $("active-q-timer").textContent = `${formatSec(state.elapsedSec)} / ${formatSec(targetSec)}`;
   }, 1000);
 
-  startVoiceVisualizer();
-
+  const langLabel = state.speechLang === "id-ID" ? "ID" : "EN";
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SpeechRec) {
+
+  if (!SpeechRec) {
+    setVoiceBarState("Timer active · Live dictation requires Chrome or Edge (type answer below)", true);
+    showToast("Timer started · Type your answer below (dictation needs Chrome/Edge)");
+    $("rehearsal-transcript")?.focus();
+    return;
+  }
+
+  setVoiceBarState(`Listening (${langLabel}) · Speak clearly, then tap Stop & score`, false);
+
+  let prefixTxt = ($("rehearsal-transcript")?.value || "").trim();
+  let fatalSpeechErr = false;
+
+  const launchRecognition = () => {
+    if (!state.isRehearsing || sessionId !== state.rehearsalSessionId || fatalSpeechErr) return;
     const rec = new SpeechRec();
-    rec.lang = "en-US";
+    rec.lang = state.speechLang;
     rec.continuous = true;
     rec.interimResults = true;
-    let finalTxt = "";
+    let finalSegment = "";
+
+    rec.onstart = () => {
+      if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) {
+        try { rec.stop(); } catch (_) {}
+        return;
+      }
+      state.speechActive = true;
+      setVoiceBarState(`Listening (${langLabel}) · Speak clearly, then tap Stop & score`, false);
+    };
+
     rec.onresult = (ev) => {
+      if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) return;
       let interim = "";
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        if (ev.results[i].isFinal) finalTxt += ev.results[i][0].transcript + " ";
-        else interim += ev.results[i][0].transcript;
+        const piece = ev.results[i][0]?.transcript || "";
+        if (ev.results[i].isFinal) finalSegment += piece + " ";
+        else interim += piece;
       }
-      $("rehearsal-transcript").value = (finalTxt + interim).trim();
+      const combined = [prefixTxt, (finalSegment + interim).trim()].filter(Boolean).join(" ").trim();
+      const box = $("rehearsal-transcript");
+      if (box) box.value = combined;
     };
+
     rec.onerror = (ev) => {
+      if (sessionId !== state.rehearsalSessionId) return;
       const code = ev?.error || "";
+      if (code === "no-speech" || code === "aborted") return;
+      fatalSpeechErr = true;
+      state.speechActive = false;
       if (code === "not-allowed" || code === "service-not-allowed") {
+        setVoiceBarState("Microphone blocked · Timer still running (type answer below)", true);
         showToast("Microphone permission denied · Type your answer below instead");
       } else if (code === "audio-capture") {
+        setVoiceBarState("No microphone detected · Timer still running (type answer below)", true);
         showToast("No microphone detected · Type your answer below instead");
+      } else if (code === "network") {
+        setVoiceBarState("Browser speech service offline · Timer running (type answer below)", true);
+        showToast("Speech dictation needs online browser STT · Timer active, type below");
+      } else {
+        setVoiceBarState(`Voice dictation unavailable (${code}) · Timer active, type below`, true);
+        showToast("Voice dictation paused · You can type your answer below");
       }
     };
-    try { rec.start(); state.recognition = rec; } catch (_) {}
-  } else {
-    showToast("Timer started · Type your answer below");
-  }
+
+    rec.onend = () => {
+      if (sessionId !== state.rehearsalSessionId) return;
+      if (state.isRehearsing && !fatalSpeechErr && state.speechRestarts < 5) {
+        prefixTxt = ($("rehearsal-transcript")?.value || "").trim();
+        state.speechRestarts += 1;
+        setTimeout(launchRecognition, 180);
+      } else if (state.isRehearsing && !fatalSpeechErr) {
+        state.speechActive = false;
+        setVoiceBarState("Timer still running · Tap Stop & score when finished", true);
+      }
+    };
+
+    try {
+      state.recognition = rec;
+      rec.start();
+    } catch (_) {
+      fatalSpeechErr = true;
+      state.speechActive = false;
+      setVoiceBarState("Timer active · Could not start voice dictation (type answer below)", true);
+      showToast("Timer started · Type your answer below");
+    }
+  };
+
+  launchRecognition();
+  startVoiceVisualizer(sessionId);
 }
 
 function stopRehearsal(shouldScore = true) {
+  state.rehearsalSessionId += 1;
+  state.isRehearsing = false;
+  state.speechActive = false;
   if (state.timerInterval) { clearInterval(state.timerInterval); state.timerInterval = null; }
-  if (state.recognition) { try { state.recognition.stop(); } catch (_) {} state.recognition = null; }
+  if (state.recognition) {
+    const oldRec = state.recognition;
+    state.recognition = null;
+    oldRec.onresult = null;
+    oldRec.onerror = null;
+    oldRec.onend = null;
+    oldRec.onstart = null;
+    try { oldRec.stop(); } catch (_) {}
+  }
   stopVoiceVisualizer();
   const micBtn = $("btn-mic");
   const stopBtn = $("btn-stop-mic");
   if (micBtn) micBtn.disabled = false;
   if (stopBtn) stopBtn.disabled = true;
-  if (shouldScore && $("rehearsal-transcript")?.value.trim()) {
-    scoreDelivery(Math.max(5, state.elapsedSec));
+
+  if (shouldScore) {
+    const val = $("rehearsal-transcript")?.value.trim();
+    if (val) {
+      scoreDelivery(Math.max(5, state.elapsedSec));
+    } else {
+      showToast("No speech captured yet · Type an answer or tap Insert sample calm answer");
+      $("rehearsal-transcript")?.focus();
+    }
   }
 }
 
@@ -799,6 +950,9 @@ function triggerDownload(filename, content, mime) {
 }
 
 function switchTab(tabName) {
+  if (tabName !== "rehearsal" && state.isRehearsing) {
+    stopRehearsal(false);
+  }
   document.querySelectorAll(".tab").forEach((t) => {
     const active = t.dataset.tab === tabName;
     t.classList.toggle("active", active);
@@ -1035,8 +1189,8 @@ function initHeroStudio() {
   }
 
   $("btn-hero-upload")?.addEventListener("click", () => {
+    $("file-input")?.click();
     $("workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    setTimeout(() => $("file-input")?.click(), 320);
   });
 }
 
@@ -1318,6 +1472,21 @@ $("file-input").addEventListener("change", (e) => {
 
 $("btn-mic").addEventListener("click", startRehearsal);
 $("btn-stop-mic").addEventListener("click", () => stopRehearsal(true));
+document.querySelectorAll(".lang-btn[data-speech-lang]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.speechLang = btn.dataset.speechLang;
+    document.querySelectorAll(".lang-btn[data-speech-lang]").forEach((b) => {
+      const active = b === btn;
+      b.classList.toggle("is-active", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
+    if (state.isRehearsing) {
+      startRehearsal();
+    } else {
+      showToast(state.speechLang === "id-ID" ? "Voice language set to Bahasa Indonesia (ID)" : "Voice language set to English (EN)");
+    }
+  });
+});
 $("btn-score-text").addEventListener("click", () => scoreDelivery());
 $("rehearsal-transcript").addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -1329,19 +1498,20 @@ $("rehearsal-transcript").addEventListener("keydown", (e) => {
 $("btn-demo-answer").addEventListener("click", () => {
   const q = state.questions[state.activeQuestionIdx];
   if (!q) return;
+  const isId = state.speechLang === "id-ID";
   if (q.category === "Contradiction Trap" && q.expectedNumbers?.length >= 2) {
-    $("rehearsal-transcript").value =
-      `Thank you for catching that mismatch. The verified figure from our audited reference report is ${q.expectedNumbers[0]}. ` +
-      `The ${q.expectedNumbers[1]} listed on the slide came from an earlier draft, and I will update the deck before final submission so every number aligns cleanly.`;
+    $("rehearsal-transcript").value = isId
+      ? `Terima kasih atas koreksinya. Angka yang terverifikasi pada laporan utama kami adalah ${q.expectedNumbers[0]}. Nilai ${q.expectedNumbers[1]} pada slide berasal dari draf revisi sebelumnya, dan akan segera saya perbarui agar seluruh dokumen sesuai.`
+      : `Thank you for catching that mismatch. The verified figure from our audited reference report is ${q.expectedNumbers[0]}. The ${q.expectedNumbers[1]} listed on the slide came from an earlier draft, and I will update the deck before final submission so every number aligns cleanly.`;
   } else if (q.category === "Evidence Verification" && q.expectedNumbers?.length >= 1) {
     const citePage = q.expectedCitations?.[0] ? `Slide/Page ${q.expectedCitations[0]}` : "our primary data table";
-    $("rehearsal-transcript").value =
-      `That ${q.expectedNumbers[0]} headline figure comes directly from our evaluated test split and full reference appendix. ` +
-      `I will add an explicit table and methodology footnote on ${citePage} so every reviewer can trace the exact calculation and sample boundary immediately.`;
+    $("rehearsal-transcript").value = isId
+      ? `Angka ${q.expectedNumbers[0]} tersebut berasal langsung dari tabel hasil evaluasi utama dan lampiran metodologi kami. Saya akan menambahkan catatan sumber eksplisit pada ${citePage} agar penguji dapat memverifikasi perhitungan serta jumlah sampelnya secara langsung.`
+      : `That ${q.expectedNumbers[0]} headline figure comes directly from our evaluated test split and full reference appendix. I will add an explicit table and methodology footnote on ${citePage} so every reviewer can trace the exact calculation and sample boundary immediately.`;
   } else {
-    $("rehearsal-transcript").value =
-      `The main limitation of our current implementation is scope coverage across edge-case formatting in scanned documents. ` +
-      `In our next iteration, we will benchmark additional real-world student files and expand automated regression tests while keeping 100% local processing.`;
+    $("rehearsal-transcript").value = isId
+      ? `Keterbatasan utama dari implementasi saat ini adalah cakupan tata letak dokumen hasil pindai yang belum memiliki teks terstruktur. Pada iterasi berikutnya kami akan memperluas pengujian lintas dokumen sambil tetap menjaga pemrosesan 100% lokal di perangkat.`
+      : `The main limitation of our current implementation is scope coverage across edge-case formatting in scanned documents. In our next iteration, we will benchmark additional real-world student files and expand automated regression tests while keeping 100% local processing.`;
   }
   scoreDelivery(21);
 });
