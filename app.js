@@ -7,7 +7,7 @@ import {
   parsePlainDocument
 } from "./src/parsers/document-parsers.mjs";
 import { auditDocumentsForContradictions, applyContradictionFix } from "./src/auditor/contradiction-engine.mjs";
-import { generatePracticeQuestions, evaluateRehearsalResponse } from "./src/rehearsal/speech-coach.mjs";
+import { generatePracticeQuestions, evaluateRehearsalResponse, buildExpectedNumberRegex } from "./src/rehearsal/speech-coach.mjs";
 import { buildAnkiCsv, buildRevisionChecklistMarkdown, buildSyncedPatchMarkdown, buildAuditJsonReport } from "./src/export/study-exporter.mjs";
 import { loadThesisDefenseSample, loadCommunityRoboticsSample } from "./src/samples/student-corpora.mjs";
 
@@ -643,8 +643,13 @@ function buildAnnotatedTranscriptHtml(rawText, expectedNumbers = []) {
   let html = escapeHtml(rawText);
   for (const num of expectedNumbers) {
     if (!num) continue;
-    const escNum = String(num).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    html = html.replace(new RegExp(escNum, "gi"), (m) => `<mark class="cite-mark">${m}</mark>`);
+    const smartRe = buildExpectedNumberRegex(num);
+    if (smartRe) {
+      html = html.replace(smartRe, (m) => `<mark class="cite-mark">${m}</mark>`);
+    } else {
+      const escNum = escapeHtml(num).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      html = html.replace(new RegExp(escNum, "gi"), (m) => `<mark class="cite-mark">${m}</mark>`);
+    }
   }
   html = html.replace(
     /\b(um+|uh+|er+|ah+|hmm+|eee+|em+|anu|like|basically|actually|literally|honestly|sort of|kind of|you know|i mean|kayak|gitu|maksudnya|sebenernya|sebenarnya)\b/gi,

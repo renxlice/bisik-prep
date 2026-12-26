@@ -72,7 +72,63 @@ export function generatePracticeQuestions(auditReport) {
 }
 
 /**
- * Scores a presenter's rehearsal response for pace, filler discipline, evidence grounding, and accountability.
+ * Builds a deterministic regex matching a numeric claim in both written form ("91.8%", "2.83ms", "$5,150", "1,420")
+ * and real browser SpeechRecognition spoken forms ("91.8 percent", "91,8 persen", "2.83 milliseconds", "5,150 dollars", "1.420", "1420").
+ */
+export function buildExpectedNumberRegex(rawNum) {
+  const s = String(rawNum || "").trim();
+  if (!s) return null;
+
+  const isPct = s.endsWith("%");
+  const isUsd = s.startsWith("$");
+  const isIdr = /^rp\.?\s*/i.test(s);
+  const isMs = /ms$/i.test(s);
+  const isKg = /kg$/i.test(s);
+  const isLb = /lbs?$/i.test(s);
+
+  const core = s.replace(/^rp\.?\s*/i, "").replace(/^\$\s*/, "").replace(/(%|ms|kg|lbs?|sec|hours|hrs|rpm)$/i, "").trim();
+  if (!core) return null;
+
+  // Match commas, Indonesian dots, or plain digits (e.g. "1,420" | "1.420" | "1420"; "91.8" | "91,8")
+  const digitsOnly = core.replace(/,/g, "");
+  let numPattern;
+  if (/^\d{1,3}(?:,\d{3})+$/.test(core)) {
+    const parts = core.split(",");
+    numPattern = `(?:${parts.join("[,.\\s]?")}|${digitsOnly})`;
+  } else if (/^\d+\.\d+$/.test(digitsOnly)) {
+    const [a, b] = digitsOnly.split(".");
+    numPattern = `${a}[.,]${b}`;
+  } else {
+    numPattern = digitsOnly.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  let pattern;
+  if (isPct) {
+    pattern = `(?<![\\d.,])${numPattern}\\s*(?:%|(?:percent|per\\s*cent|persen)\\b)`;
+  } else if (isUsd) {
+    pattern = `(?:\\$\\s*${numPattern}|(?<![\\d.,])${numPattern}\\s*(?:dollars?|usd|dolar)\\b)`;
+  } else if (isIdr) {
+    pattern = `(?:rp\\.?\\s*${numPattern}|(?<![\\d.,])${numPattern}\\s*(?:rupiah|idr)\\b)`;
+  } else if (isMs) {
+    pattern = `(?<![\\d.,])${numPattern}\\s*(?:ms|milliseconds?|milidetik)\\b`;
+  } else if (isKg) {
+    pattern = `(?<![\\d.,])${numPattern}\\s*(?:kg|kilograms?|kilogram|kilo)\\b`;
+  } else if (isLb) {
+    pattern = `(?<![\\d.,])${numPattern}\\s*(?:lbs?|pounds?|pon)\\b`;
+  } else {
+    pattern = `(?<![\\d.,])${numPattern}(?![\\d.,])`;
+  }
+
+  try {
+    return new RegExp(pattern, "gi");
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Scores a presenter's rehearsal response deterministically (zero LLM hallucination)
+ * for pace, filler discipline, evidence grounding, and accountability.
  *
  * @param {string} transcript Spoken or typed rehearsal transcript
  * @param {number} durationSec Elapsed speaking seconds
@@ -85,6 +141,11 @@ export function evaluateRehearsalResponse(transcript, durationSec, question) {
   const safeSec = Math.max(1, Number(durationSec) || 1);
   const wpm = Math.round((wordCount / safeSec) * 60);
 
+  // Guard against gibberish or repeated-word padding ("hello hello hello...")
+  const normWords = words.map((w) => w.toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean);
+  const uniqueRatio = normWords.length > 0 ? new Set(normWords).size / normWords.length : 0;
+  const isRepetitiveOrSparse = wordCount < 8 || (normWords.length >= 8 && uniqueRatio < 0.45);
+
   let fillerCount = 0;
   const fillerHits = [];
   for (const re of FILLER_PATTERNS) {
@@ -94,22 +155,46 @@ export function evaluateRehearsalResponse(transcript, durationSec, question) {
   }
 
   const low = clean.toLowerCase();
-  const matchedNumbers = (question?.expectedNumbers || []).filter((n) =>
-    low.includes(String(n).toLowerCase().replace(/,/g, "")) || low.includes(String(n).toLowerCase())
-  );
+  const expected = question?.expectedNumbers || [];
+  const matchedNumbers = expected.filter((n) => {
+    const re = buildExpectedNumberRegex(n);
+    if (re && re.test(clean)) return true;
+    return low.includes(String(n).toLowerCase());
+  });
   const citedVerifiedFigure =
-    question?.expectedNumbers?.length > 0 ? matchedNumbers.includes(question.expectedNumbers[0]) : true;
+    expected.length > 0 ? matchedNumbers.includes(expected[0]) : !isRepetitiveOrSparse;
 
-  const acknowledgedHonesty =
-    question?.category !== "Contradiction Trap" ||
-    /\b(thank|catch|catching|correct|update|revise|revision|earlier|draft|mismatch|discrepancy|verified|accurate|fix|apolog|terima kasih|ralat|revisi|perbarui|sesuai|koreksi|terverifikasi|maaf|selisih|berbeda)\b/i.test(
+  const hasAccountabilityCue =
+    /\b(thank|catch|catching|correct|update|revise|revision|earlier|draft|mismatch|discrepancy|verified|accurate|fix|apolog|align|sync|terima kasih|ralat|revisi|perbarui|sesuai|koreksi|terverifikasi|maaf|selisih|berbeda|sinkron)\b/i.test(
       low
     );
+  const hasEvidenceMethodCue =
+    /\b(table|figure|chart|appendix|method|methodology|fold|cross-validation|dataset|sample|benchmark|experiment|measured|source|footnote|split|audit|evaluation|tabel|gambar|grafik|lampiran|metodologi|pengujian|eksperimen|sumber|sampel|perhitungan|evaluasi|data)\b/i.test(
+      low
+    );
+  const hasLimitationCue =
+    /\b(limit|limitation|constraint|edge|scope|boundary|next|future|improve|expand|benchmark|test|keterbatasan|batasan|cakupan|iterasi|berikutnya|pengujian|perbaiki)\b/i.test(
+      low
+    );
+
+  let acknowledgedHonesty = true;
+  if (isRepetitiveOrSparse) {
+    acknowledgedHonesty = false;
+  } else if (question?.category === "Contradiction Trap") {
+    acknowledgedHonesty = hasAccountabilityCue;
+  } else if (question?.category === "Evidence Verification") {
+    acknowledgedHonesty = hasEvidenceMethodCue;
+  } else {
+    acknowledgedHonesty = hasLimitationCue || hasEvidenceMethodCue;
+  }
 
   // Pace feedback (ideal oral presentation range: 115 - 160 WPM)
   let paceLabel = "Balanced pace";
   let paceScore = 25;
-  if (wordCount < 10) {
+  if (isRepetitiveOrSparse) {
+    paceLabel = wordCount < 8 ? "Too brief" : "Repetitive";
+    paceScore = 8;
+  } else if (wordCount < 10) {
     paceLabel = "Too brief";
     paceScore = 10;
   } else if (wpm < 105) {
@@ -120,22 +205,29 @@ export function evaluateRehearsalResponse(transcript, durationSec, question) {
     paceScore = 16;
   }
 
-  const fillerScore = Math.max(5, 25 - fillerCount * 5);
-  const evidenceScore = citedVerifiedFigure ? 25 : 8;
-  const accountabilityScore = acknowledgedHonesty ? 25 : 8;
+  const fillerScore = isRepetitiveOrSparse ? Math.min(12, Math.max(5, 25 - fillerCount * 5)) : Math.max(5, 25 - fillerCount * 5);
+  const evidenceScore = citedVerifiedFigure ? 25 : 6;
+  const accountabilityScore = acknowledgedHonesty ? 25 : 6;
   const totalScore = Math.min(100, paceScore + fillerScore + evidenceScore + accountabilityScore);
 
   const tips = [];
-  if (!citedVerifiedFigure && question?.expectedNumbers?.[0]) {
-    tips.push(`Explicitly state the verified figure (${question.expectedNumbers[0]}) in your spoken answer.`);
+  if (isRepetitiveOrSparse) {
+    tips.push("Answer is too brief or repetitive. Give a clear 1 to 2 sentence response referencing your actual document evidence.");
   }
-  if (question?.category === "Contradiction Trap" && !acknowledgedHonesty) {
+  if (!citedVerifiedFigure && expected[0]) {
+    tips.push(`Explicitly state the verified figure (${expected[0]}) in your spoken or typed answer.`);
+  }
+  if (question?.category === "Contradiction Trap" && !hasAccountabilityCue) {
     tips.push("Acknowledge the slide/report discrepancy directly and commit to updating the draft instead of brushing past it.");
+  } else if (question?.category === "Evidence Verification" && !hasEvidenceMethodCue) {
+    tips.push("Anchor your figure to its underlying table, chart, methodology, or sample split so examiners can trace the source.");
+  } else if (question?.category === "Core Defense" && !hasLimitationCue && !hasEvidenceMethodCue) {
+    tips.push("State one concrete technical limitation and one realistic next step backed by your evaluation setup.");
   }
   if (fillerCount >= 2) {
     tips.push(`Detected ${fillerCount} filler words (${[...new Set(fillerHits)].slice(0, 4).join(", ")}). Pause silently for half a second instead.`);
   }
-  if (wpm > 170) {
+  if (!isRepetitiveOrSparse && wpm > 170) {
     tips.push(`Speaking speed was ~${wpm} WPM. Slow slightly toward 130 to 150 WPM so judges catch every number.`);
   }
   if (tips.length === 0) {

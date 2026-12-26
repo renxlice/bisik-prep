@@ -348,3 +348,55 @@ test("4-way export parity aligns Synced Slides, Revision Checklist, Anki CSV, an
   assert.ok(check.includes("validation / test accuracy figure of 79.6%"), "Percentage claim must classify as Validation / Test Accuracy, not Sample Size");
   assert.equal(json.appliedPatchesCount, 3);
 });
+
+test("speech coach handles spoken STT formats accurately and rejects repetitive gibberish or ungrounded claims", () => {
+  const sample = loadThesisDefenseSample();
+  const report = auditDocumentsForContradictions(sample.documents);
+  const questions = generatePracticeQuestions(report);
+  const qAcc = questions.find((q) => q.expectedNumbers.includes("91.8%"));
+  const qLat = questions.find((q) => q.expectedNumbers.includes("2.83ms"));
+  const qCite = questions.find((q) => q.category === "Evidence Verification");
+
+  // 1. Spoken STT variants: "91.8 percent" / "91,8 persen" / "2.83 milliseconds" must match accurately
+  const spokenEn = evaluateRehearsalResponse(
+    "Thank you for catching that mismatch. The verified accuracy in our report is 91.8 percent, and I will update the slide before final submission.",
+    12,
+    qAcc
+  );
+  assert.equal(spokenEn.citedVerifiedFigure, true, "Spoken '91.8 percent' must match '91.8%'");
+  assert.equal(spokenEn.acknowledgedHonesty, true);
+  assert.ok(spokenEn.totalScore >= 90);
+
+  const spokenId = evaluateRehearsalResponse(
+    "Terima kasih koreksinya, angka terverifikasi pada laporan adalah 91,8 persen dan akan segera saya perbarui di slide presentasi kami.",
+    10,
+    qAcc
+  );
+  assert.equal(spokenId.citedVerifiedFigure, true, "Indonesian spoken '91,8 persen' must match '91.8%'");
+
+  const spokenMs = evaluateRehearsalResponse(
+    "Thank you for flagging that. Our verified median latency is 2.83 milliseconds across local files, so I will correct Slide 14 right away.",
+    11,
+    qLat
+  );
+  assert.equal(spokenMs.citedVerifiedFigure, true, "Spoken '2.83 milliseconds' must match '2.83ms'");
+
+  // 2. Repetitive gibberish padding must NEVER score high ("anti-halu")
+  const spam = evaluateRehearsalResponse(
+    "hello hello hello hello hello hello hello hello hello hello hello hello",
+    6,
+    { category: "Core Defense", expectedNumbers: [] }
+  );
+  assert.equal(spam.citedVerifiedFigure, false);
+  assert.equal(spam.acknowledgedHonesty, false);
+  assert.ok(spam.totalScore <= 40, `Expected gibberish score <= 40, got ${spam.totalScore}`);
+
+  // 3. Ungrounded Evidence Verification answer without methodology/source context must be flagged
+  const ungrounded = evaluateRehearsalResponse(
+    "My favorite random number today is 0.918 and the weather outside feels really pleasant right now.",
+    8,
+    qCite
+  );
+  assert.equal(ungrounded.acknowledgedHonesty, false, "Evidence Verification without source/methodology anchor must flag Needs fix");
+  assert.ok(ungrounded.totalScore < 85);
+});
