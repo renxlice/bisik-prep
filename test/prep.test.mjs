@@ -287,3 +287,22 @@ test("selective exact-item undo replay restores only the chosen conflict while p
   assert.ok(afterUndo.contradictions.some((c) => c.claimB.rawValue === c0.claimB.rawValue), "Original c0 should be restored");
   assert.ok(!afterUndo.contradictions.some((c) => c.claimB.rawValue === c1.claimB.rawValue), "Later fix c1 must stay synced");
 });
+
+test("corroborating reference documents deduplicate cleanly and exports reflect synced revisions", () => {
+  const slides = parsePlainDocument("User-Deck.pptx", "[Slide 1]\nValidation accuracy reached 87.4%.", "slides");
+  const pdfRef = parsePlainDocument("Paper.pdf", "[Page 1]\nVerified validation accuracy is 79.6%.", "reference");
+  const docxRef = parsePlainDocument("Charts.docx", "[Page 1]\nVerified validation accuracy is 79.6%.", "reference");
+
+  const repBefore = auditDocumentsForContradictions([slides, pdfRef, docxRef]);
+  assert.equal(repBefore.contradictions.length, 1, "Corroborating identical fixes should deduplicate to 1 conflict");
+
+  const fix = applyContradictionFix([slides, pdfRef, docxRef], repBefore.contradictions[0]);
+  const repAfter = auditDocumentsForContradictions(fix.documents);
+  assert.equal(repAfter.contradictions.length, 0);
+
+  const mdAfter = buildRevisionChecklistMarkdown(repAfter, [], "Custom Upload Audit", [fix.patch]);
+  const csvAfter = buildAnkiCsv(repAfter, [], [fix.patch]);
+  assert.ok(mdAfter.includes("- [x] **[SYNCED]"), "Revision checklist must check off synced fixes live");
+  assert.ok(mdAfter.includes("User-Deck.pptx") && mdAfter.includes("79.6%"));
+  assert.ok(csvAfter.includes("[Verified Revision") && csvAfter.includes("79.6%"), "Anki CSV must preserve synced revision study cards");
+});

@@ -232,6 +232,7 @@ export function auditDocumentsForContradictions(documents) {
   const claims = extractQuantitativeClaims(documents);
   const contradictions = [];
   const seenPairs = new Set();
+  const seenSlideFixes = new Map();
   const MAX_CONTRADICTIONS = 60;
 
   // Group claims by unit first + pre-index keyword Sets once (eliminates O(N^2) Set allocations)
@@ -292,11 +293,26 @@ export function auditDocumentsForContradictions(documents) {
             .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
             .join(" ");
 
+        // Deduplicate corroborating reference docs reporting the exact same verified fix for the same slide claim
+        const slideFixKey = `${draftClaim.docName}|${draftClaim.page}|${draftClaim.rawValue}|${primaryClaim.rawValue}`;
+        const hasCanonicalDomain = sharedDomains.length > 0;
+        if (seenSlideFixes.has(slideFixKey)) {
+          const prevIdx = seenSlideFixes.get(slideFixKey);
+          if (hasCanonicalDomain && !contradictions[prevIdx]._canonical) {
+            contradictions[prevIdx].metric = metricTitle;
+            contradictions[prevIdx].claimB = primaryClaim;
+            contradictions[prevIdx]._canonical = true;
+          }
+          continue;
+        }
+        seenSlideFixes.set(slideFixKey, contradictions.length);
+
         contradictions.push({
           id: `conflict_${contradictions.length + 1}`,
           kind: "numeric",
           severity,
           metric: metricTitle,
+          _canonical: hasCanonicalDomain,
           unit: a.unit,
           deltaFormatted:
             a.unit === "percent"
@@ -317,6 +333,7 @@ export function auditDocumentsForContradictions(documents) {
     }
   }
   for (const c of claims) delete c._kwSet;
+  for (const c of contradictions) delete c._canonical;
 
   // Second pass: statistical significance & polarity contradictions across documents
   // (e.g., slide claims "statistically significant (p < 0.05)" while report states "not statistically significant (p = 0.18)")

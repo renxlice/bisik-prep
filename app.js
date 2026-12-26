@@ -660,7 +660,8 @@ function scoreDelivery(forcedDuration = null) {
     showToast("Type or speak an answer first");
     return;
   }
-  const dur = forcedDuration ?? Math.max(12, state.elapsedSec || Math.round(txt.split(/\s+/).length / 2.3));
+  const estimatedDur = Math.max(8, Math.round(txt.split(/\s+/).length / 2.3));
+  const dur = forcedDuration ?? (state.elapsedSec >= 6 ? state.elapsedSec : estimatedDur);
   const res = evaluateRehearsalResponse(txt, dur, q);
   const clampedWpm = Math.max(70, Math.min(210, res.wpm));
   const pinPct = Math.round(((clampedWpm - 70) / 140) * 100);
@@ -930,8 +931,8 @@ function stopRehearsal(shouldScore = true) {
 }
 
 function renderExportPreviews() {
-  const md = buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`);
-  const csv = buildAnkiCsv(state.report, state.questions);
+  const md = buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`, state.appliedPatches);
+  const csv = buildAnkiCsv(state.report, state.questions, state.appliedPatches);
   $("preview-md").textContent = md;
   $("preview-csv").textContent = csv;
 }
@@ -1517,10 +1518,10 @@ $("btn-demo-answer").addEventListener("click", () => {
 });
 
 $("btn-dl-anki").addEventListener("click", () => {
-  triggerDownload("bisik-prep-anki-deck.csv", buildAnkiCsv(state.report, state.questions), "text/csv;charset=utf-8");
+  triggerDownload("bisik-prep-anki-deck.csv", buildAnkiCsv(state.report, state.questions, state.appliedPatches), "text/csv;charset=utf-8");
 });
 $("btn-dl-md").addEventListener("click", () => {
-  triggerDownload("bisik-prep-fix-checklist.md", buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`), "text/markdown;charset=utf-8");
+  triggerDownload("bisik-prep-fix-checklist.md", buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`, state.appliedPatches), "text/markdown;charset=utf-8");
 });
 $("btn-dl-patch")?.addEventListener("click", () => {
   triggerDownload("bisik-prep-synced-slides.md", buildSyncedPatchMarkdown(state.documents, state.appliedPatches, `${state.scenarioTitle} · Synced Slides`), "text/markdown;charset=utf-8");

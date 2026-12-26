@@ -11,15 +11,22 @@ function escapeCsvCell(val) {
 }
 
 /**
- * Generates an Anki-ready UTF-8 CSV deck (Front, Back, Tags) from audit contradictions & questions.
+ * Generates an Anki-ready UTF-8 CSV deck (Front, Back, Tags) from audit contradictions,
+ * already-synced revisions, and examiner rehearsal questions.
  */
-export function buildAnkiCsv(auditReport, questions) {
+export function buildAnkiCsv(auditReport, questions, appliedPatches = []) {
   const rows = [["Front", "Back", "Tags"]];
 
   for (const c of auditReport.contradictions || []) {
     const front = `[Audit Fix · ${c.metric}] Why do ${c.claimA.location} (${c.claimA.rawValue}) and ${c.claimB.location} (${c.claimB.rawValue}) disagree?`;
     const back = `Verified figure: ${c.claimB.rawValue} (${c.claimB.location}). Action: ${c.recommendedAction}`;
     rows.push([front, back, `bisik-prep audit-${c.severity}`]);
+  }
+
+  for (const p of appliedPatches || []) {
+    const front = `[Verified Revision · ${p.metric}] What is the verified figure for ${p.location} after syncing?`;
+    const back = `Verified figure: ${p.afterValue} (source: ${p.sourceLocation}). Replaced outdated draft value ${p.beforeValue} before presenting.`;
+    rows.push([front, back, "bisik-prep synced-verified"]);
   }
 
   for (const q of questions || []) {
@@ -33,28 +40,37 @@ export function buildAnkiCsv(auditReport, questions) {
 /**
  * Generates a clean Markdown Pre-Defense Fix Checklist for students or student teams.
  */
-export function buildRevisionChecklistMarkdown(auditReport, questions, title = "Pre-Presentation Audit Report") {
+export function buildRevisionChecklistMarkdown(auditReport, questions, title = "Pre-Presentation Audit Report", appliedPatches = []) {
   const s = auditReport.summary;
   const lines = [
     `# ${title}`,
     "",
     `- **Readiness Score:** ${s.readinessScore} / 100`,
     `- **Documents Scanned Locally:** ${s.documentsScanned} files (${s.totalPages} pages, ${s.claimsExtracted} numeric claims)`,
-    `- **Contradictions Flagged:** ${s.contradictionsFound} (${s.highSeverityCount} high severity)`,
+    `- **Contradictions Remaining:** ${s.contradictionsFound} (${s.highSeverityCount} high severity)`,
+    `- **Slides Synced Locally:** ${(appliedPatches || []).length}`,
     `- **Audit Runtime:** ${s.elapsedMs} ms (0 bytes uploaded)`,
     "",
     "## Actionable Contradiction Fixes",
     ""
   ];
 
-  if (!auditReport.contradictions || auditReport.contradictions.length === 0) {
+  const hasRemaining = (auditReport.contradictions || []).length > 0;
+  const hasSynced = (appliedPatches || []).length > 0;
+
+  if (!hasRemaining && !hasSynced) {
     lines.push("- [x] Zero cross-document numerical contradictions detected across uploaded files.");
   } else {
-    for (const c of auditReport.contradictions) {
+    for (const c of auditReport.contradictions || []) {
       lines.push(
         `- [ ] **[${c.severity.toUpperCase()}] ${c.metric} (delta: ${c.deltaFormatted}):** ` +
           `${c.claimA.location} says \`${c.claimA.rawValue}\` vs. ${c.claimB.location} says \`${c.claimB.rawValue}\`. ` +
           `${c.recommendedAction}`
+      );
+    }
+    for (const p of appliedPatches || []) {
+      lines.push(
+        `- [x] **[SYNCED] ${p.metric}:** Updated \`${p.beforeValue}\` -> \`${p.afterValue}\` at ${p.location} (verified against ${p.sourceLocation}).`
       );
     }
   }
