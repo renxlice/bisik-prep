@@ -89,7 +89,7 @@ function extractContextKeywords(sentenceLower) {
   return [...new Set(tokens)];
 }
 
-function detectPrimaryMetricDomain(sentenceLower, tokenStart, tokenEnd) {
+function detectPrimaryMetricDomain(sentenceLower, tokenStart, tokenEnd, unit = "count") {
   let best = null;
   let bestDist = Infinity;
   // Tight local window around the numeric token (34 chars before, 30 chars after to cover modifiers like "held-out student samples")
@@ -100,6 +100,21 @@ function detectPrimaryMetricDomain(sentenceLower, tokenStart, tokenEnd) {
   const relEnd = tokenEnd - wStart;
 
   for (const dom of METRIC_DOMAINS) {
+    let unitAdj = 0;
+    if (unit === "percent") {
+      if (dom.id === "accuracy" || dom.id === "precision" || dom.id === "recall" || dom.id === "false_positive") unitAdj = -10;
+      else if (dom.id === "sample_size" || dom.id === "budget_cost" || dom.id === "mass_weight" || dom.id === "latency" || dom.id === "outreach_reach") unitAdj = 35;
+    } else if (unit === "usd" || unit === "idr") {
+      if (dom.id === "budget_cost") unitAdj = -14;
+      else unitAdj = 35;
+    } else if (unit === "ms") {
+      if (dom.id === "latency") unitAdj = -14;
+      else if (dom.id === "sample_size" || dom.id === "budget_cost" || dom.id === "accuracy") unitAdj = 35;
+    } else if (unit === "kg" || unit === "lb") {
+      if (dom.id === "mass_weight") unitAdj = -14;
+      else if (dom.id === "sample_size" || dom.id === "budget_cost" || dom.id === "accuracy") unitAdj = 35;
+    }
+
     for (const kw of dom.keywords) {
       let pos = 0;
       while ((pos = win.indexOf(kw, pos)) !== -1) {
@@ -112,7 +127,7 @@ function detectPrimaryMetricDomain(sentenceLower, tokenStart, tokenEnd) {
             : 0;
         // Prefer more specific community outreach terms ("mentored", "outreach") over generic "students"
         const specificityBonus = dom.id === "outreach_reach" ? -6 : 0;
-        const score = dist + specificityBonus;
+        const score = dist + specificityBonus + unitAdj;
         if (score < bestDist) {
           bestDist = score;
           best = dom;
@@ -155,7 +170,7 @@ export function extractQuantitativeClaims(documents) {
           const parsed = parseNumericToken(raw);
           if (!parsed) continue;
 
-          const primaryDomain = detectPrimaryMetricDomain(sentence.toLowerCase(), m.index, m.index + raw.length);
+          const primaryDomain = detectPrimaryMetricDomain(sentence.toLowerCase(), m.index, m.index + raw.length, parsed.unit);
           const winStart = Math.max(0, m.index - 36);
           const winEnd = Math.min(sentence.length, m.index + raw.length + 32);
           const localWindow = sentence.slice(winStart, winEnd).toLowerCase();

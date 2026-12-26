@@ -76,10 +76,10 @@ export function buildRevisionChecklistMarkdown(auditReport, questions, title = "
   }
 
   lines.push("", "## Examiner & Judge Rehearsal Prompts", "");
-  for (const q of questions || []) {
-    lines.push(`1. **[${q.category} · ${q.difficulty}]** "${q.prompt}"`);
+  (questions || []).forEach((q, idx) => {
+    lines.push(`${idx + 1}. **[${q.category} · ${q.difficulty}]** "${q.prompt}"`);
     lines.push(`   - *Suggested response focus:* ${q.modelGuidance}`);
-  }
+  });
 
   return lines.join("\n") + "\n";
 }

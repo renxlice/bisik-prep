@@ -302,7 +302,49 @@ test("corroborating reference documents deduplicate cleanly and exports reflect 
 
   const mdAfter = buildRevisionChecklistMarkdown(repAfter, [], "Custom Upload Audit", [fix.patch]);
   const csvAfter = buildAnkiCsv(repAfter, [], [fix.patch]);
+  const syncedMd = buildSyncedPatchMarkdown(fix.documents, [fix.patch], "Custom Upload · Synced Slides");
   assert.ok(mdAfter.includes("- [x] **[SYNCED]"), "Revision checklist must check off synced fixes live");
   assert.ok(mdAfter.includes("User-Deck.pptx") && mdAfter.includes("79.6%"));
   assert.ok(csvAfter.includes("[Verified Revision") && csvAfter.includes("79.6%"), "Anki CSV must preserve synced revision study cards");
+  assert.ok(syncedMd.includes("Applied Fixes: 1") && syncedMd.includes("User-Deck.pptx"));
+  const syncedBody = syncedMd.split("## Synced Draft Text")[1] || "";
+  assert.ok(syncedBody.includes("79.6%") && !syncedBody.includes("87.4%"), "Synced slide body must contain verified 79.6% and no stale 87.4%");
+});
+
+test("4-way export parity aligns Synced Slides, Revision Checklist, Anki CSV, and Audit JSON across multi-file uploads", () => {
+  let docs = [
+    parsePlainDocument("Research-Paper.pdf", "[Page 1]\nVerified across 3,100 student participants. Validation accuracy reaches 79.6%. Approved budget is $5,150 total.", "reference"),
+    parsePlainDocument("My-Pitch-Deck.pptx", "[Slide 1]\nEvaluated on 2,450 student participants with 87.4% validation accuracy.\n[Slide 2]\nAnnual project budget request: $6,400 total.", "slides"),
+    parsePlainDocument("Metrics-Charts.docx", "[Page 1]\nVerified validation accuracy is 79.6% across 3,100 student participants.", "reference")
+  ];
+  let rep = auditDocumentsForContradictions(docs);
+  assert.equal(rep.contradictions.length, 3, "Expected exactly 3 deduplicated contradictions");
+
+  const patches = [];
+  while (rep.contradictions.length > 0) {
+    const r = applyContradictionFix(docs, rep.contradictions[0]);
+    assert.ok(r.patch);
+    patches.push(r.patch);
+    docs = r.documents;
+    rep = auditDocumentsForContradictions(docs);
+  }
+  assert.equal(patches.length, 3);
+
+  const qs = generatePracticeQuestions(rep);
+  const synced = buildSyncedPatchMarkdown(docs, patches, "Custom · Synced Slides");
+  const check = buildRevisionChecklistMarkdown(rep, qs, "Custom · Bisik Prep Audit", patches);
+  const anki = buildAnkiCsv(rep, qs, patches);
+  const json = JSON.parse(buildAuditJsonReport(rep, patches, "Custom"));
+  const body = synced.split("## Synced Draft Text")[1] || "";
+
+  for (const p of patches) {
+    assert.ok(synced.includes(p.beforeValue) && synced.includes(p.afterValue) && synced.includes(p.location));
+    assert.ok(body.includes(p.afterValue) && !body.includes(p.beforeValue), `Synced slide body mismatch for ${p.metric}`);
+    assert.ok(check.includes("- [x] **[SYNCED]") && check.includes(p.beforeValue) && check.includes(p.afterValue) && check.includes(p.location));
+    assert.ok(anki.includes("[Verified Revision") && anki.includes(p.beforeValue) && anki.includes(p.afterValue) && anki.includes(p.location));
+    assert.ok(json.appliedPatches.some((x) => x.beforeValue === p.beforeValue && x.afterValue === p.afterValue && x.location === p.location));
+  }
+  assert.ok(check.includes("1. **[") && check.includes("2. **["), "Rehearsal prompts in Markdown checklist must number sequentially");
+  assert.ok(check.includes("validation / test accuracy figure of 79.6%"), "Percentage claim must classify as Validation / Test Accuracy, not Sample Size");
+  assert.equal(json.appliedPatchesCount, 3);
 });

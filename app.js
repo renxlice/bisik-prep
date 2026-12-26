@@ -935,6 +935,12 @@ function renderExportPreviews() {
   const csv = buildAnkiCsv(state.report, state.questions, state.appliedPatches);
   $("preview-md").textContent = md;
   $("preview-csv").textContent = csv;
+  const patchBtn = $("btn-dl-patch");
+  if (patchBtn) {
+    patchBtn.textContent = state.appliedPatches.length > 0
+      ? `Synced slides (.md) · ${state.appliedPatches.length}`
+      : "Synced slides (.md)";
+  }
 }
 
 function triggerDownload(filename, content, mime) {
