@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bisik Prep · Local-First Pre-Defense Contradiction Auditor &amp; Oral Coach</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+          <rect x="4" y="4" width="120" height="120" rx="28" fill="#181715"/>
+          <path d="M 38 26 L 38 98" stroke="#FAF8F3" stroke-width="11" stroke-linecap="round"/>
+          <path d="M 56 46 A 26 26 0 0 1 56 98" stroke="#FAF8F3" stroke-width="10.5" stroke-linecap="round"/>
+          <path d="M 56 58 A 14 14 0 0 1 56 86" stroke="#B8B2A4" stroke-width="8" stroke-linecap="round"/>
+          <circle cx="57" cy="72" r="8" fill="#E85D2A"/>
+        </svg>
+        <span class="brand-word">Bisik<span>.</span></span>
+        <span class="brand-sub">Prep</span>
+      </div>
+      <div class="topbar-meta">
+        <span class="privacy-note"><span class="dot-sage"></span>100% in-browser · 0 bytes uploaded</span>
+        <a class="repo-link" href="https://github.com/renxlice/bisik-prep" target="_blank" rel="noopener">GitHub (MIT)</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-wrap">
+    <section class="hero">
+      <div class="hero-copy">
+        <h1>Catch conflicting numbers in your slides <span>before</span> defense day.</h1>
+        <p class="hero-lead">
+          Upload your thesis, engineering notebook, grant budget, and slide deck locally in your browser.
+          Bisik Prep audits cross-document contradictions in milliseconds, turns weak spots into timed oral Q&amp;A drills,
+          and exports an Anki study deck with exact page anchors.
+        </p>
+      </div>
+      <div class="hero-actions">
+        <div class="sample-bar">
+          <span class="sample-lbl">Try a built-in student scenario:</span>
+          <div class="sample-btns">
+            <button id="btn-sample-thesis" class="btn btn-primary" type="button">Load Thesis Defense Pack (3 files)</button>
+            <button id="btn-sample-robotics" class="btn btn-secondary" type="button">Load Robotics &amp; Club Grant Pack (2 files)</button>
+          </div>
+        </div>
+        <label id="drop-zone" class="drop-zone" for="file-input">
+          <input id="file-input" type="file" multiple accept=".pdf,.docx,.txt,.md" hidden />
+          <span class="dz-main">Or drop your own local <strong>.pdf</strong>, <strong>.docx</strong>, or <strong>.md/.txt</strong> files here</span>
+          <span class="dz-sub">Parsed locally via coordinate pdf.js tables &amp; native OOXML word/charts/*.xml · Never leaves your device</span>
+        </label>
+        <div id="upload-status" class="upload-status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section id="workspace" class="workspace">
+      <div class="vault-strip">
+        <div class="vault-files" id="vault-files"></div>
+        <div class="vault-metrics" id="vault-metrics"></div>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Audit workspace sections">
+        <button class="tab active" role="tab" aria-selected="true" data-tab="audit" type="button">
+          1. Contradiction Audit <span id="badge-conflicts" class="tab-count">0</span>
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="rehearsal" type="button">
+          2. Oral Rehearsal Coach <span id="badge-questions" class="tab-count">0</span>
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="export" type="button">
+          3. Study Debrief &amp; Anki Export
+        </button>
+      </nav>
+
+      <!-- TAB 1: CONTRADICTION AUDIT -->
+      <section id="panel-audit" class="panel active" role="tabpanel">
+        <div class="panel-head">
+          <div>
+            <h2>Cross-document numerical &amp; citation audit</h2>
+            <p class="panel-sub" id="audit-subtitle">Comparing claims across loaded files locally.</p>
+          </div>
+          <div class="filter-group">
+            <button class="chip active" data-sev="all" type="button">All</button>
+            <button class="chip" data-sev="high" type="button">High severity</button>
+            <button class="chip" data-sev="medium" type="button">Medium</button>
+          </div>
+        </div>
+
+        <div id="contradiction-list" class="conflict-list"></div>
+
+        <div class="uncited-section" id="uncited-section">
+          <h3>Slide claims missing explicit table or source citations</h3>
+          <p class="panel-sub">Judges and examiners often ask where headline slide numbers come from. Anchor these before presenting:</p>
+          <ul id="uncited-list" class="uncited-list"></ul>
+        </div>
+      </section>
+
+      <!-- TAB 2: ORAL REHEARSAL COACH -->
+      <section id="panel-rehearsal" class="panel" role="tabpanel">
+        <div class="rehearsal-grid">
+          <aside class="q-sidebar">
+            <div class="q-sidebar-head">Pressure questions from your audit</div>
+            <div id="question-picker" class="q-picker"></div>
+          </aside>
+
+          <div class="rehearsal-stage">
+            <div class="q-card">
+              <div class="q-meta">
+                <span id="active-q-cat" class="q-cat">Contradiction Trap</span>
+                <span id="active-q-timer" class="q-timer">00:00 / 00:45</span>
+              </div>
+              <div id="active-q-prompt" class="q-prompt"></div>
+              <details class="q-guidance">
+                <summary>Show calm, accountable response strategy</summary>
+                <p id="active-q-guidance"></p>
+              </details>
+            </div>
+
+            <div class="rehearsal-controls">
+              <button id="btn-mic" class="btn btn-primary" type="button">Start Timed Voice Rehearsal</button>
+              <button id="btn-stop-mic" class="btn btn-secondary" type="button" disabled>Stop &amp; Score Delivery</button>
+              <button id="btn-demo-answer" class="btn btn-ghost" type="button">Insert Sample Calm Answer</button>
+              <button id="btn-score-text" class="btn btn-secondary" type="button">Score Typed Answer</button>
+            </div>
+
+            <textarea
+              id="rehearsal-transcript"
+              class="transcript-box"
+              rows="5"
+              placeholder="Speak aloud using Start Timed Voice Rehearsal (Web Speech API) or type how you would answer the examiner here..."
+            ></textarea>
+
+            <div id="coach-feedback" class="coach-feedback hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: STUDY DEBRIEF & ANKI EXPORT -->
+      <section id="panel-export" class="panel" role="tabpanel">
+        <div class="panel-head">
+          <div>
+            <h2>Export revision checklist &amp; Anki flashcards</h2>
+            <p class="panel-sub">Take every detected discrepancy and oral defense prompt straight into your revision workflow.</p>
+          </div>
+          <div class="export-btns">
+            <button id="btn-dl-anki" class="btn btn-primary" type="button">Download Anki Deck (.csv)</button>
+            <button id="btn-dl-md" class="btn btn-secondary" type="button">Download Fix Checklist (.md)</button>
+          </div>
+        </div>
+
+        <div class="export-grid">
+          <div class="export-box">
+            <div class="export-box-head">Pre-Presentation Revision Checklist (Markdown)</div>
+            <pre id="preview-md" class="code-preview"></pre>
+          </div>
+          <div class="export-box">
+            <div class="export-box-head">Anki Flashcards Preview (UTF-8 CSV)</div>
+            <pre id="preview-csv" class="code-preview"></pre>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="site-foot">
+    <div class="container foot-inner">
+      <span>Bisik Prep · Built for Cosmo Hacks 2026 (College/University Division · Tech for Student &amp; Community Life)</span>
+      <span>MIT License · Zero backend · Works offline after load</span>
+    </div>
+  </footer>
+
+  <!-- Optional client-side PDF.js & JSZip for real user .pdf / .docx drag-and-drop (gracefully degrades if offline) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
