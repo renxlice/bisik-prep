@@ -2,182 +2,452 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bisik Prep · Local-First Pre-Defense Contradiction Auditor &amp; Oral Coach</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%23181715'/%3E%3Cpath d='M38 26 L38 98' stroke='%23FAF8F3' stroke-width='11' stroke-linecap='round'/%3E%3Cpath d='M56 46 A26 26 0 0 1 56 98' fill='none' stroke='%23FAF8F3' stroke-width='10.5' stroke-linecap='round'/%3E%3Cpath d='M56 58 A14 14 0 0 1 56 86' fill='none' stroke='%23B8B2A4' stroke-width='8' stroke-linecap='round'/%3E%3Ccircle cx='57' cy='72' r='8' fill='%23E85D2A'/%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Bisik Prep · Local Pre-Defense Contradiction Auditor &amp; Oral Coach</title>
+  <meta name="description" content="Audit cross-document contradictions across PPTX, PDF, and DOCX files locally in your browser, sync fixes live, and rehearse oral Q&amp;A with zero cloud uploads." />
+  <meta name="theme-color" content="#161311" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%23161311'/%3E%3Cpath d='M38 26 L38 98' stroke='%23F7F4EC' stroke-width='11' stroke-linecap='round'/%3E%3Cpath d='M56 46 A26 26 0 0 1 56 98' fill='none' stroke='%23F7F4EC' stroke-width='10.5' stroke-linecap='round'/%3E%3Cpath d='M56 58 A14 14 0 0 1 56 86' fill='none' stroke='%23B8B2A4' stroke-width='8' stroke-linecap='round'/%3E%3Ccircle cx='57' cy='72' r='8' fill='%23E05A2B'/%3E%3C/svg%3E" />
+  <link rel="preload" href="./assets/fonts/instrument-serif-regular.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="./assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="./assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <header class="topbar">
+  <a href="#workspace" class="skip-link">Skip to audit studio</a>
+
+  <!-- Quiet sticky navigation with scroll progress hairline -->
+  <header class="topbar" id="topbar">
     <div class="container topbar-inner">
-      <div class="brand">
+      <a href="#" class="brand" aria-label="Bisik Prep home">
         <svg class="brand-mark" viewBox="0 0 128 128" fill="none" aria-hidden="true">
-          <rect x="4" y="4" width="120" height="120" rx="28" fill="#181715"/>
-          <path d="M 38 26 L 38 98" stroke="#FAF8F3" stroke-width="11" stroke-linecap="round"/>
-          <path d="M 56 46 A 26 26 0 0 1 56 98" stroke="#FAF8F3" stroke-width="10.5" stroke-linecap="round"/>
+          <rect x="4" y="4" width="120" height="120" rx="28" fill="#161311"/>
+          <path d="M 38 26 L 38 98" stroke="#F7F4EC" stroke-width="11" stroke-linecap="round"/>
+          <path d="M 56 46 A 26 26 0 0 1 56 98" stroke="#F7F4EC" stroke-width="10.5" stroke-linecap="round"/>
           <path d="M 56 58 A 14 14 0 0 1 56 86" stroke="#B8B2A4" stroke-width="8" stroke-linecap="round"/>
-          <circle cx="57" cy="72" r="8" fill="#E85D2A"/>
+          <circle cx="57" cy="72" r="8" fill="#E05A2B"/>
         </svg>
         <span class="brand-word">Bisik<span>.</span></span>
         <span class="brand-sub">Prep</span>
-      </div>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#how-it-works">How it works</a>
+        <a href="#workspace">Audit studio</a>
+        <a href="#heritage">Kawung craft</a>
+        <a href="https://github.com/renxlice/bisik-prep" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+
       <div class="topbar-meta">
-        <span class="privacy-note"><span class="dot-sage"></span>100% in-browser · 0 bytes uploaded</span>
-        <a class="repo-link" href="https://github.com/renxlice/bisik-prep" target="_blank" rel="noopener">GitHub (MIT)</a>
+        <span class="privacy-note" title="All parsing, auditing, and rehearsal run locally inside your browser">
+          <span class="dot-sage" aria-hidden="true"></span>0 bytes uploaded
+        </span>
+        <a href="#workspace" class="btn btn-primary btn-nav">Open studio</a>
       </div>
     </div>
   </header>
 
-  <main class="container main-wrap">
-    <section class="hero">
-      <div class="hero-copy">
-        <h1>Catch conflicting numbers in your slides <span>before</span> defense day.</h1>
-        <p class="hero-lead">
-          Upload your thesis, engineering notebook, grant budget, and slide deck locally in your browser.
-          Bisik Prep audits cross-document contradictions in milliseconds, turns weak spots into timed oral Q&amp;A drills,
-          and exports an Anki study deck with exact page anchors.
-        </p>
-      </div>
-      <div class="hero-actions">
-        <div class="sample-bar">
-          <span class="sample-lbl">Try a built-in student scenario:</span>
-          <div class="sample-btns">
-            <button id="btn-sample-thesis" class="btn btn-primary" type="button">Load Thesis Defense Pack (3 files)</button>
-            <button id="btn-sample-robotics" class="btn btn-secondary" type="button">Load Robotics &amp; Club Grant Pack (2 files)</button>
+  <main id="main-content">
+    <!-- Dark Sogan Inset Studio Hero with Batik Kawung weave & Interactive 3D Before/After Defense Desk -->
+    <section class="hero-inset-wrap">
+      <div class="container">
+        <div class="hero-inset" id="hero-inset">
+          <div class="hero-grid">
+            <div class="hero-copy">
+              <div class="hero-kicker">Local pre-defense studio · Crafted in Indonesia</div>
+              <h1>Catch conflicting numbers <span>before</span> judges do</h1>
+              <p class="hero-lead">
+                Drop your PowerPoint deck, thesis PDF, Word charts, or club grant ledger right in your browser.
+                Bisik Prep flags cross-document contradictions in under 2 ms, lets you sync fixes live, and coaches calm oral Q&amp;A with zero uploads.
+              </p>
+
+              <div class="hero-cta-row">
+                <a href="#workspace" id="btn-hero-studio" class="btn btn-cream">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                  Try live audit studio
+                </a>
+                <button type="button" id="btn-hero-upload" class="btn btn-ghost-dark">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                  Upload your files
+                </button>
+              </div>
+
+              <p class="hero-kbd-hint">
+                <span>Press</span>
+                <kbd class="kbd-cap">Alt</kbd><span>+</span><kbd class="kbd-cap">S</kbd>
+                <span>to compare before and after live slide sync</span>
+              </p>
+            </div>
+
+            <!-- Interactive 3D Defense Desk Stage -->
+            <div class="desk-shell">
+              <div class="desk-bar">
+                <div class="desk-seg" role="group" aria-label="Preview before and after slide sync">
+                  <span class="desk-seg-thumb" id="desk-seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="desk-seg-btn is-active" data-desk-mode="before" aria-pressed="true">Before sync</button>
+                  <button type="button" class="desk-seg-btn" data-desk-mode="after" aria-pressed="false">After live sync</button>
+                </div>
+                <span class="desk-status" id="desk-status">3 mismatches caught · 1.13 ms</span>
+              </div>
+
+              <div class="desk-3d-scene" id="desk-3d-scene">
+                <div class="desk-card" id="desk-card">
+                  <div class="desk-chrome">
+                    <span class="desk-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <span class="desk-title">Cross-document integrity check</span>
+                    <span class="desk-badge is-warn" id="desk-badge">46/100</span>
+                  </div>
+
+                  <div class="desk-compare">
+                    <div class="desk-sheet desk-sheet-slide" id="desk-sheet-slide">
+                      <div class="ds-meta">
+                        <span class="ds-file">Defense-Slides.pptx</span>
+                        <span class="ds-loc">Slide 14</span>
+                      </div>
+                      <div class="ds-label">Validation accuracy</div>
+                      <div class="ds-val-wrap">
+                        <span class="ds-val-old" id="desk-val-old">94.2%</span>
+                        <span class="ds-val-new" id="desk-val-new">91.8%</span>
+                      </div>
+                      <p class="ds-note" id="desk-slide-note">Conflicts with Table 4.3 by 2.4 percentage points</p>
+                    </div>
+
+                    <div class="desk-connector" aria-hidden="true">
+                      <svg class="kawung-mini" viewBox="0 0 28 28" fill="none">
+                        <path d="M14 14 C11 10, 11 5, 14 2 C17 5, 17 10, 14 14 Z" stroke="currentColor" stroke-width="1.2"/>
+                        <path d="M14 14 C18 11, 23 11, 26 14 C23 17, 18 17, 14 14 Z" stroke="currentColor" stroke-width="1.2"/>
+                        <path d="M14 14 C17 18, 17 23, 14 26 C11 23, 11 18, 14 14 Z" stroke="currentColor" stroke-width="1.2"/>
+                        <path d="M14 14 C10 17, 5 17, 2 14 C5 11, 10 11, 14 14 Z" stroke="currentColor" stroke-width="1.2"/>
+                        <circle cx="14" cy="14" r="2" fill="currentColor"/>
+                      </svg>
+                    </div>
+
+                    <div class="desk-sheet desk-sheet-ref">
+                      <div class="ds-meta">
+                        <span class="ds-file">Final-Thesis-2026.pdf</span>
+                        <span class="ds-loc">Page 68</span>
+                      </div>
+                      <div class="ds-label">Verified ledger</div>
+                      <div class="ds-val-ref">91.8%</div>
+                      <p class="ds-note">Table 4.3 · 5-fold cross-validation (n = 1,420)</p>
+                    </div>
+                  </div>
+
+                  <div class="desk-foot">
+                    <div class="desk-q">
+                      <span class="desk-q-tag" id="desk-q-tag">Examiner risk</span>
+                      <span id="desk-q-text">Slide 14 says 94.2% while Table 4.3 reports 91.8%. Which number is true?</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Supported local format dock -->
+          <div class="hero-format-dock" aria-label="Supported local document formats">
+            <span class="dock-label">Parsed locally in your browser</span>
+            <div class="dock-items">
+              <span class="dock-tile">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                PowerPoint .pptx
+              </span>
+              <span class="dock-tile">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                PDF tables
+              </span>
+              <span class="dock-tile">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                Word .docx charts
+              </span>
+              <span class="dock-tile">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                Offline Q&amp;A coach
+              </span>
+              <span class="dock-tile">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                Anki .csv export
+              </span>
+            </div>
           </div>
         </div>
-        <label id="drop-zone" class="drop-zone" for="file-input">
-          <input id="file-input" type="file" multiple accept=".pptx,.pdf,.docx,.txt,.md" hidden />
-          <span class="dz-main">Or drop your own local <strong>.pptx</strong>, <strong>.pdf</strong>, <strong>.docx</strong>, or <strong>.md/.txt</strong> files here</span>
-          <span class="dz-sub">Parsed locally via native PPTX XML, pdf.js tables &amp; OOXML word/charts/*.xml · Never leaves your device</span>
-        </label>
-        <div id="upload-status" class="upload-status" aria-live="polite"></div>
       </div>
     </section>
 
-    <section id="workspace" class="workspace">
-      <div class="vault-strip">
-        <div class="vault-files" id="vault-files"></div>
-        <div class="vault-metrics" id="vault-metrics"></div>
+    <!-- Calm 3-Step Beginner Walkthrough -->
+    <section id="how-it-works" class="journey-section">
+      <div class="container">
+        <div class="journey-grid">
+          <div class="journey-step" data-reveal>
+            <div class="js-head">
+              <span class="js-num">01</span>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            </div>
+            <h3>Pick a sample or drop files</h3>
+            <p>Load a ready-made thesis or robotics pack in one click, or drag up to 5 local slides and reports onto the studio.</p>
+          </div>
+          <div class="journey-step" data-reveal style="--reveal-delay: 50ms;">
+            <div class="js-head">
+              <span class="js-num">02</span>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+            </div>
+            <h3>Audit and sync mismatches</h3>
+            <p>Inspect conflicting numbers or flipped statistical conclusions side by side, then click Sync slide to watch readiness climb.</p>
+          </div>
+          <div class="journey-step" data-reveal style="--reveal-delay: 100ms;">
+            <div class="js-head">
+              <span class="js-num">03</span>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </div>
+            <h3>Rehearse and export study deck</h3>
+            <p>Practice tough examiner questions with live WPM pacing and filler highlights, then download your synced slides or Anki deck.</p>
+          </div>
+        </div>
       </div>
+    </section>
 
-      <nav class="tabs" role="tablist" aria-label="Audit workspace sections">
-        <button class="tab active" role="tab" aria-selected="true" data-tab="audit" type="button">
-          1. Contradiction Audit <span id="badge-conflicts" class="tab-count">0</span>
-        </button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="rehearsal" type="button">
-          2. Oral Rehearsal Coach <span id="badge-questions" class="tab-count">0</span>
-        </button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="export" type="button">
-          3. Study Debrief &amp; Anki Export
-        </button>
-      </nav>
-
-      <!-- TAB 1: CONTRADICTION AUDIT -->
-      <section id="panel-audit" class="panel active" role="tabpanel">
-        <div class="panel-head">
-          <div>
-            <h2>Cross-document numerical &amp; citation audit</h2>
-            <p class="panel-sub" id="audit-subtitle">Comparing claims across loaded files locally.</p>
-          </div>
-          <div class="filter-group">
-            <button class="chip active" data-sev="all" type="button">All</button>
-            <button class="chip" data-sev="high" type="button">High severity</button>
-            <button class="chip" data-sev="medium" type="button">Medium</button>
-          </div>
-        </div>
-
-        <div id="applied-patches-bar" class="patch-bar hidden" aria-live="polite"></div>
-
-        <div id="contradiction-list" class="conflict-list"></div>
-
-        <div class="uncited-section" id="uncited-section">
-          <h3>Slide claims missing explicit table or source citations</h3>
-          <p class="panel-sub">Judges and examiners often ask where headline slide numbers come from. Anchor these before presenting:</p>
-          <ul id="uncited-list" class="uncited-list"></ul>
-        </div>
-      </section>
-
-      <!-- TAB 2: ORAL REHEARSAL COACH -->
-      <section id="panel-rehearsal" class="panel" role="tabpanel">
-        <div class="rehearsal-grid">
-          <aside class="q-sidebar">
-            <div class="q-sidebar-head">Pressure questions from your audit</div>
-            <div id="question-picker" class="q-picker"></div>
-          </aside>
-
-          <div class="rehearsal-stage">
-            <div class="q-card">
-              <div class="q-meta">
-                <span id="active-q-cat" class="q-cat">Contradiction Trap</span>
-                <span id="active-q-timer" class="q-timer">00:00 / 00:45</span>
+    <!-- Main Interactive Audit Studio -->
+    <section id="workspace" class="studio-section">
+      <div class="container">
+        <div class="studio-frame" data-reveal>
+          <!-- Intake controls: scenarios + magnetic drop zone -->
+          <div class="studio-intake">
+            <div class="intake-scenarios">
+              <div class="intake-label">Built-in student scenarios</div>
+              <div class="sample-btns">
+                <button id="btn-sample-thesis" class="btn btn-primary is-selected" type="button">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                  Thesis Defense Pack (3 files)
+                </button>
+                <button id="btn-sample-robotics" class="btn btn-secondary" type="button">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>
+                  Robotics &amp; Club Grant Pack (2 files)
+                </button>
               </div>
-              <div id="active-q-prompt" class="q-prompt"></div>
-              <details class="q-guidance">
-                <summary>Show calm, accountable response strategy</summary>
-                <p id="active-q-guidance"></p>
-              </details>
             </div>
 
-            <div class="rehearsal-controls">
-              <button id="btn-mic" class="btn btn-primary" type="button">Start Timed Voice Rehearsal</button>
-              <button id="btn-stop-mic" class="btn btn-secondary" type="button" disabled>Stop &amp; Score Delivery</button>
-              <button id="btn-demo-answer" class="btn btn-ghost" type="button">Insert Sample Calm Answer</button>
-              <button id="btn-score-text" class="btn btn-secondary" type="button">Score Typed Answer</button>
+            <div class="intake-upload">
+              <label id="drop-zone" class="drop-zone" for="file-input">
+                <input id="file-input" type="file" multiple accept=".pptx,.pdf,.docx,.txt,.md" hidden />
+                <span class="dz-icon-wrap" aria-hidden="true">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                </span>
+                <span class="dz-copy">
+                  <span class="dz-main">Drop local <strong>.pptx</strong>, <strong>.pdf</strong>, <strong>.docx</strong>, or <strong>.md/.txt</strong> files here</span>
+                  <span class="dz-sub">Up to 5 files · Parsed in browser · Zero server uploads</span>
+                </span>
+              </label>
+              <div id="upload-status" class="upload-status" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <!-- Dark Sogan Telemetry Deck with Animated Radial Readiness Ring -->
+          <div class="vault-strip">
+            <div class="vault-left">
+              <div class="ring-wrap" id="readiness-ring-wrap" title="Slide Readiness Score (0 to 100): starts at 100 and deducts 14 per high conflict, 7 per medium conflict, and 3 per uncited slide metric">
+                <svg class="readiness-svg" viewBox="0 0 72 72" aria-hidden="true">
+                  <circle class="ring-track" cx="36" cy="36" r="30" />
+                  <circle class="ring-progress" id="ring-progress" cx="36" cy="36" r="30" stroke-dasharray="188.5" stroke-dashoffset="101.8" />
+                </svg>
+                <span class="ring-val" id="ring-val">46</span>
+              </div>
+              <div class="vault-files-col">
+                <div class="vault-readiness-line">
+                  <span class="vault-readiness-status" id="vault-readiness-status">Needs sync before presenting</span>
+                </div>
+                <div class="vault-files" id="vault-files"></div>
+              </div>
+            </div>
+            <div class="vault-metrics" id="vault-metrics"></div>
+          </div>
+
+          <!-- Sliding Segmented Workspace Tabs -->
+          <nav class="tabs" id="workspace-tabs" role="tablist" aria-label="Audit workspace sections">
+            <span class="tab-indicator" id="tab-indicator" aria-hidden="true"></span>
+            <button class="tab active" role="tab" aria-selected="true" data-tab="audit" type="button">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span>1. Contradiction audit</span>
+              <span id="badge-conflicts" class="tab-count">0</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="rehearsal" type="button">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+              <span>2. Oral rehearsal coach</span>
+              <span id="badge-questions" class="tab-count">0</span>
+            </button>
+            <button class="tab" role="tab" aria-selected="false" data-tab="export" type="button">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>3. Study debrief &amp; export</span>
+            </button>
+          </nav>
+
+          <!-- TAB 1: CONTRADICTION AUDIT -->
+          <section id="panel-audit" class="panel active" role="tabpanel">
+            <div class="panel-head">
+              <div>
+                <h2>Cross-document numerical &amp; citation audit</h2>
+                <p class="panel-sub" id="audit-subtitle">Comparing claims across loaded files locally.</p>
+              </div>
+              <div class="filter-group" role="group" aria-label="Filter conflict severity">
+                <button class="chip active" data-sev="all" type="button">All</button>
+                <button class="chip" data-sev="high" type="button">High severity</button>
+                <button class="chip" data-sev="medium" type="button">Medium</button>
+              </div>
             </div>
 
-            <textarea
-              id="rehearsal-transcript"
-              class="transcript-box"
-              rows="5"
-              placeholder="Speak aloud using Start Timed Voice Rehearsal (Web Speech API) or type how you would answer the examiner here..."
-            ></textarea>
+            <div id="applied-patches-bar" class="patch-bar hidden" aria-live="polite"></div>
 
-            <div id="coach-feedback" class="coach-feedback hidden"></div>
+            <div id="contradiction-list" class="conflict-list"></div>
+
+            <div class="uncited-section" id="uncited-section">
+              <div class="uncited-head">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                <h3>Slide claims missing explicit table or source citations</h3>
+              </div>
+              <p class="panel-sub">Judges and examiners often ask where headline slide numbers come from. Anchor these before presenting.</p>
+              <ul id="uncited-list" class="uncited-list"></ul>
+            </div>
+          </section>
+
+          <!-- TAB 2: ORAL REHEARSAL COACH -->
+          <section id="panel-rehearsal" class="panel" role="tabpanel">
+            <div class="rehearsal-grid">
+              <aside class="q-sidebar">
+                <div class="q-sidebar-head">Pressure questions from your audit</div>
+                <div id="question-picker" class="q-picker"></div>
+              </aside>
+
+              <div class="rehearsal-stage">
+                <div class="q-card">
+                  <div class="q-meta">
+                    <span id="active-q-cat" class="q-cat">Contradiction trap</span>
+                    <span id="active-q-timer" class="q-timer">00:00 / 00:45</span>
+                  </div>
+                  <div id="active-q-prompt" class="q-prompt"></div>
+                  <details class="q-guidance">
+                    <summary>Show calm, accountable response strategy</summary>
+                    <p id="active-q-guidance"></p>
+                  </details>
+                </div>
+
+                <div class="rehearsal-controls">
+                  <button id="btn-mic" class="btn btn-primary" type="button">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+                    Start voice rehearsal
+                  </button>
+                  <button id="btn-stop-mic" class="btn btn-secondary" type="button" disabled>Stop &amp; score</button>
+                  <button id="btn-demo-answer" class="btn btn-ghost" type="button">Insert sample calm answer</button>
+                  <button id="btn-score-text" class="btn btn-secondary" type="button">Score typed answer</button>
+                </div>
+
+                <!-- Live Acoustic Voice Visualizer (hidden until recording starts) -->
+                <div id="voice-meter-bar" class="voice-meter-bar hidden" aria-live="polite">
+                  <span class="vm-rec-dot" aria-hidden="true"></span>
+                  <span class="vm-rec-label" id="vm-rec-label">Listening locally in browser</span>
+                  <div class="voice-bars" id="voice-bars" aria-hidden="true">
+                    <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+                  </div>
+                </div>
+
+                <div class="transcript-field">
+                  <textarea
+                    id="rehearsal-transcript"
+                    class="transcript-box"
+                    rows="5"
+                    placeholder="Speak aloud using Start voice rehearsal (Chrome/Edge) or type how you would answer the examiner here"
+                  ></textarea>
+                  <div class="transcript-hint">Tip: press <kbd class="kbd-cap kbd-light">Ctrl</kbd> + <kbd class="kbd-cap kbd-light">Enter</kbd> to score immediately</div>
+                </div>
+
+                <div id="coach-feedback" class="coach-feedback hidden"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 3: STUDY DEBRIEF & EXPORT -->
+          <section id="panel-export" class="panel" role="tabpanel">
+            <div class="panel-head">
+              <div>
+                <h2>Export revision checklist &amp; Anki flashcards</h2>
+                <p class="panel-sub">Take every detected discrepancy, live slide fix, and oral defense prompt straight into your revision workflow.</p>
+              </div>
+              <div class="export-btns">
+                <button id="btn-dl-anki" class="btn btn-primary" type="button">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  Anki deck (.csv)
+                </button>
+                <button id="btn-dl-md" class="btn btn-secondary" type="button">Fix checklist (.md)</button>
+                <button id="btn-dl-patch" class="btn btn-secondary" type="button">Synced slides (.md)</button>
+                <button id="btn-dl-json" class="btn btn-ghost" type="button">Audit JSON</button>
+              </div>
+            </div>
+
+            <div class="export-grid">
+              <div class="export-box">
+                <div class="export-box-head">
+                  <span>Pre-presentation revision checklist (Markdown)</span>
+                  <button type="button" class="btn-copy" data-copy-target="preview-md">Copy</button>
+                </div>
+                <pre id="preview-md" class="code-preview"></pre>
+              </div>
+              <div class="export-box">
+                <div class="export-box-head">
+                  <span>Anki flashcards preview (UTF-8 CSV)</span>
+                  <button type="button" class="btn-copy" data-copy-target="preview-csv">Copy</button>
+                </div>
+                <pre id="preview-csv" class="code-preview"></pre>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- Nusantara Heritage Colophon (Indonesian Batik Kawung philosophy) -->
+    <section id="heritage" class="heritage-section">
+      <div class="container">
+        <div class="heritage-card" data-reveal>
+          <div class="heritage-medallion" aria-hidden="true">
+            <svg viewBox="0 0 120 120" fill="none">
+              <circle cx="60" cy="60" r="54" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4" opacity="0.45"/>
+              <path d="M60 60 C50 46, 50 26, 60 14 C70 26, 70 46, 60 60 Z" stroke="currentColor" stroke-width="1.35"/>
+              <path d="M60 60 C74 50, 94 50, 106 60 C94 70, 74 70, 60 60 Z" stroke="currentColor" stroke-width="1.35"/>
+              <path d="M60 60 C70 74, 70 94, 60 106 C50 94, 50 74, 60 60 Z" stroke="currentColor" stroke-width="1.35"/>
+              <path d="M60 60 C46 70, 26 70, 14 60 C26 50, 46 50, 60 60 Z" stroke="currentColor" stroke-width="1.35"/>
+              <circle cx="60" cy="60" r="4.5" fill="#B83D14"/>
+              <circle cx="60" cy="36" r="2" fill="currentColor" opacity="0.7"/>
+              <circle cx="84" cy="60" r="2" fill="currentColor" opacity="0.7"/>
+              <circle cx="60" cy="84" r="2" fill="currentColor" opacity="0.7"/>
+              <circle cx="36" cy="60" r="2" fill="currentColor" opacity="0.7"/>
+            </svg>
+          </div>
+          <div class="heritage-copy">
+            <span class="heritage-kicker">Nusantara craft heritage · Jakarta, Indonesia</span>
+            <h2>Rooted in the philosophy of Batik Kawung</h2>
+            <p>
+              The fine geometric weave woven across Bisik Prep draws from <strong>Batik Kawung</strong>, a centuries-old Javanese motif symbolizing clarity of mind, balance, and honesty. Those same principles guide how this tool works: verify every number honestly, keep unpublished student work strictly on your own device, and walk into any defense room calm and prepared.
+            </p>
+            <div class="heritage-facts">
+              <span>English &amp; Bahasa Indonesia metrics</span>
+              <span>12 automated tests (zero npm install)</span>
+              <span>Works offline after load</span>
+              <span>MIT Open Source</span>
+            </div>
           </div>
         </div>
-      </section>
-
-      <!-- TAB 3: STUDY DEBRIEF & ANKI EXPORT -->
-      <section id="panel-export" class="panel" role="tabpanel">
-        <div class="panel-head">
-          <div>
-            <h2>Export revision checklist &amp; Anki flashcards</h2>
-            <p class="panel-sub">Take every detected discrepancy and oral defense prompt straight into your revision workflow.</p>
-          </div>
-          <div class="export-btns">
-            <button id="btn-dl-anki" class="btn btn-primary" type="button">Download Anki Deck (.csv)</button>
-            <button id="btn-dl-md" class="btn btn-secondary" type="button">Download Fix Checklist (.md)</button>
-            <button id="btn-dl-patch" class="btn btn-secondary" type="button">Download Synced Slides (.md)</button>
-            <button id="btn-dl-json" class="btn btn-ghost" type="button">Export Audit JSON</button>
-          </div>
-        </div>
-
-        <div class="export-grid">
-          <div class="export-box">
-            <div class="export-box-head">Pre-Presentation Revision Checklist (Markdown)</div>
-            <pre id="preview-md" class="code-preview"></pre>
-          </div>
-          <div class="export-box">
-            <div class="export-box-head">Anki Flashcards Preview (UTF-8 CSV)</div>
-            <pre id="preview-csv" class="code-preview"></pre>
-          </div>
-        </div>
-      </section>
+      </div>
     </section>
   </main>
 
   <footer class="site-foot">
     <div class="container foot-inner">
-      <span>Bisik Prep · Built for Cosmo Hacks 2026 (College/University Division · Tech for Student &amp; Community Life)</span>
-      <span>MIT License · Zero backend · Works offline after load</span>
+      <span>Bisik Prep · Built in Indonesia for Cosmo Hacks 2026 (College/University Division)</span>
+      <span>MIT License · Zero backend · 0 bytes uploaded</span>
     </div>
   </footer>
 
-  <!-- Optional client-side PDF.js & JSZip for real user .pdf / .docx drag-and-drop (gracefully degrades if offline) -->
+  <!-- Tactile floating toast shelf -->
+  <div id="toast-shelf" class="toast-shelf" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Client-side JSZip for native .pptx & .docx local archive parsing -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
   <script type="module" src="./app.js"></script>
 </body>
