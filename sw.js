@@ -4,7 +4,7 @@
  * smoothly during campus Wi-Fi dropouts or upstream CDN blips.
  */
 
-const CACHE_NAME = "bisik-prep-v8";
+const CACHE_NAME = "bisik-prep-v9";
 const CORE_ASSETS = [
   "./",
   "./index.html",

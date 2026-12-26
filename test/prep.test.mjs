@@ -381,6 +381,15 @@ test("speech coach handles spoken STT formats accurately and rejects repetitive 
   );
   assert.equal(spokenMs.citedVerifiedFigure, true, "Spoken '2.83 milliseconds' must match '2.83ms'");
 
+  // Sentence-ending period after count ("1,420.") must still match cleanly without blocking on trailing punctuation
+  const qSample = questions.find((q) => q.expectedNumbers.includes("1,420"));
+  const withPeriod = evaluateRehearsalResponse(
+    "Thank you for catching that mismatch. The verified figure from our audited report is 1,420. I will update the slide before submitting.",
+    10,
+    qSample
+  );
+  assert.equal(withPeriod.citedVerifiedFigure, true, "Trailing sentence period '1,420.' must match '1,420'");
+
   // 2. Repetitive gibberish padding must NEVER score high ("anti-halu")
   const spam = evaluateRehearsalResponse(
     "hello hello hello hello hello hello hello hello hello hello hello hello",

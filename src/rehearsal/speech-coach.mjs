@@ -116,7 +116,7 @@ export function buildExpectedNumberRegex(rawNum) {
   } else if (isLb) {
     pattern = `(?<![\\d.,])${numPattern}\\s*(?:lbs?|pounds?|pon)\\b`;
   } else {
-    pattern = `(?<![\\d.,])${numPattern}(?![\\d.,])`;
+    pattern = `(?<![\\d.,])${numPattern}(?!\\d|[.,]\\d)`;
   }
 
   try {
