@@ -4,7 +4,7 @@
  * smoothly during campus Wi-Fi dropouts or upstream CDN blips.
  */
 
-const CACHE_NAME = "bisik-prep-v9";
+const CACHE_NAME = "bisik-prep-v13";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -12,9 +12,12 @@ const CORE_ASSETS = [
   "./app.js",
   "./src/parsers/document-parsers.mjs",
   "./src/auditor/contradiction-engine.mjs",
+  "./src/ml/academic-risk-model.mjs",
+  "./src/ai/local-defense-coach.mjs",
   "./src/rehearsal/speech-coach.mjs",
   "./src/export/study-exporter.mjs",
   "./src/samples/student-corpora.mjs",
+  "./assets/logo-mark.svg",
   "./assets/batik-kawung-light.svg",
   "./assets/batik-kawung-dark.svg",
   "./assets/paper-grain.svg",

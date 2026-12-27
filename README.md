@@ -1,6 +1,6 @@
 # Bisik Prep
 
-**Local-First Pre-Defense Contradiction Auditor, Bilingual Oral Rehearsal Coach & Anki Study Debrief**
+**Browser-Local Pre-Defense Slide Proofreader, Grounded Defense AI, L2 Risk Model & Bilingual Oral Coach**
 
 Built for **Cosmo Hacks 2026** (College/University Division · Theme: *Tech for Student & Community Life*).
 
@@ -9,37 +9,42 @@ Built for **Cosmo Hacks 2026** (College/University Division · Theme: *Tech for 
 
 ## The Student & Community Life Problem
 
-Students defending an undergraduate thesis, pitching a campus club grant budget, or presenting a robotics engineering notebook rarely fail because they didn't do the work. They get blindsided during Q&A when a slide number quietly disagrees with their full report (for example, Slide 14 lists `94.2%` validation accuracy while Chapter 4 Table 4.3 says `91.8%`, or a grant pitch deck asks for `$3,100` while the verified budget ledger totals `$2,450`).
+Students defending an undergraduate thesis, pitching a campus club grant budget, or presenting a robotics engineering notebook rarely fail because they skipped the work. They get blindsided during examiner Q&A when a last-minute edit leaves one stale slide figure contradicting their primary report (for example, Slide 14 lists `94.2%` validation accuracy while Chapter 4 Table 4.3 reports `91.8%`, or a robotics pitch deck asks for `$3,100` while the verified invoice ledger totals `$2,450`).
 
-Existing tools either require uploading unpublished research to cloud servers, charge monthly subscriptions, or only summarize single documents without checking whether your own slides and reports contradict each other.
+Cloud chatbots ask students to upload unpublished research to third-party servers, carry recurring token bills, and still miss cross-file numerical mismatches or hallucinate defensive advice.
 
 ## What Bisik Prep Does
 
-1. **Master-Detail Proofreading Studio & Contradiction Auditor (`src/auditor/contradiction-engine.mjs`):**
-   - Runs 100% locally in the browser (0 bytes uploaded) across up to 5 PowerPoint `.pptx` decks (native `ppt/slides/slide*.xml` tables + `ppt/charts/chart*.xml`), PDFs, Word `.docx` files (`word/charts/chart*.xml`), and Markdown/TXT files.
-   - Extracts unit-aware multilingual (English and Indonesian) numeric claims (`%`, `$`, `Rp`, `ms`, `kg`, sample sizes, F1 ratios) plus statistical significance polarity contradictions (`p < 0.05` vs `not statistically significant`), deduplicates corroborating reference files, and compares conflicting figures side by side with inline quote highlights, one-click **Sync** / **Sync all**, and deterministic exact-item **Undo**.
-   - Identifies uncited headline metrics on slides before judging day.
-2. **Bilingual EN/ID Oral Rehearsal & Speech Pacing Coach (`src/rehearsal/speech-coach.mjs`):**
-   - Automatically turns every flagged contradiction and uncited slide metric into timed examiner/judge pressure questions with zero API keys and zero LLM hallucination.
-   - Supports English (`EN`) and Bahasa Indonesia (`ID`) dictation via browser **Web Speech API** (with zero-leak microphone session guards and honest timer-only fallback when offline/blocked) or typed practice in any browser.
-   - Normalizes natural spoken number formats (`91.8 percent`, `91,8 persen`, `2.83 milliseconds`, `$5,150 dollars`, `1.420`), plots speed on a **115-160 WPM Speaking Pace Gauge**, highlights EN/ID filler words (`um`, `uh`, `like`, `basically`, `eee`, `anu`, `kayak`), rejects repetitive gibberish, and scores calm accountability.
-3. **4-Way Aligned Study Export (`src/export/study-exporter.mjs`):**
-   - Exports a ready-to-import **Anki UTF-8 `.csv` flashcard deck** (preserving `[Verified Revision]` cards after sync), a **Markdown Pre-Presentation Fix Checklist** (checking off `- [x] [SYNCED]` items live with sequential prompts), **Synced Patched Slide Text (`.md`)** ready to copy back to slides, and a structured **JSON Audit Report**.
+1. **Interactive 3D Keynote Preview & Slide-vs-Manuscript Proofreading Desk (`src/auditor/contradiction-engine.mjs`):**
+   - Runs 100% locally in the browser (`0 bytes uploaded`) across up to 5 PowerPoint `.pptx` decks (native `ppt/slides/slide*.xml` tables + `ppt/charts/chart*.xml`), PDFs, Word `.docx` files (`word/charts/chart*.xml`), and Markdown/TXT files.
+   - Crystal-clear **2-Slot Upload & Paste Studio** lets students pair Document A (Presentation Slides / Pitch) against Document B (Verified Thesis, Notebook, or Budget), or test built-in Thesis Defense and Robotics & Grant packs immediately.
+   - Extracts unit-aware multilingual (English and Bahasa Indonesia) numeric claims (`%`, `$`, `Rp`, `ms`, `kg`, sample sizes, F1 ratios) plus statistical significance polarity flips (`p < 0.05` vs `not statistically significant`), compares conflicting figures side by side with inline quote highlights, one-click **Sync** / **Sync all**, exact-item **Undo**, and uncited headline footnote checks.
+2. **Transparent Browser-Local L2 Logistic Risk Classifier (`src/ml/academic-risk-model.mjs`):**
+   - Trains an 8-feature L2-regularized Logistic Regression classifier from scratch in pure JavaScript (`~2.4 ms` in-browser) on 30 synthetic student pairs and evaluates out-of-sample on 30 unseen English & Indonesian thesis, robotics, and club grant test cases.
+   - **Held-out benchmark results (n = 30):** **96.8% F1, 100% Precision, 93.8% Recall, 0.0% False Positive Rate, 0.0484 Brier score** (`TP=15, FP=0, TN=14, FN=1`) vs. Naive Numeric Diff (`82.1% F1, 50.0% FPR`) and Regex Only (`78.0% F1, 64.3% FPR`), with every conflict displaying exact linear feature contributions and an honest failure boundary (`TE16`).
+3. **Grounded Local Defense AI Copilot & Academic Integrity Guardrail (`src/ai/local-defense-coach.mjs`):**
+   - Generates an actionable pre-defense verdict, tickable fix checklist, and sub-5ms extractive Q&A with exact slide/page citations.
+   - Enforces a deterministic **Academic Integrity Guardrail** that explicitly refuses requests to bluff, hide discrepancies, or fabricate figures, steering students toward transparent correction and honest abstention when out-of-scope.
+4. **Full-Bleed Espresso Oral Defense Theatre (`src/rehearsal/speech-coach.mjs`):**
+   - Turns flagged conflicts and uncited claims into timed 45-second examiner pressure questions with zero API keys.
+   - Supports **English (`en-US`)** and **Bahasa Indonesia (`id-ID`)** dictation via Web Speech API or typed practice (`Ctrl + Enter`), scoring speaking pace (`115-160 WPM`), EN/ID filler words, verified citations, and calm accountability.
+5. **4-Way Aligned Study Export (`src/export/study-exporter.mjs`):**
+   - Exports **Synced Slide Diffs (`.md`)**, **Pre-Defense Fix Checklist (`.md`)**, spreadsheet-formula-injection-hardened **Anki Flashcards (`.csv`)**, and **Audit + ML JSON**.
 
-## Security, Offline Resilience & Cultural Craft
+## Security, Resilience & Indonesian Batik Kawung Craft
 
-- Strict **Content Security Policy (CSP)**, verified **SHA-512 SRI** on `jszip@3.10.1`, binary **magic-byte** file header validation, `20 MB` per-file and `35 MB` uncompressed ZIP-bomb limits, unit-bucketed `O(N)` anti-DoS auditing, **offline-first Service Worker** (`sw.js`), and a self-healing runtime recovery boundary.
-- Visual craft rooted in Indonesian **Batik Kawung** geometric symmetry with bundled local fonts, auto-first-visit 5-step guided tour (replayable via header `Guide`), `0.0 px` zero-reflow hero sync transition, and verified `0 px` overflow from `320px` phones through desktop.
+- Strict **Content Security Policy (CSP)** (`style-src 'self'`, `object-src 'none'`), verified **SHA-512 SRI** on `jszip@3.10.1`, binary **magic-byte** file signature validation, `20 MB` per-file and `35 MB` uncompressed ZIP-bomb ceiling, CSV formula injection neutralization (`=`, `+`, `-`, `@`), unit-bucketed `O(N)` anti-DoS auditing, and offline-first **Service Worker** (`sw.js`).
+- Rooted in Indonesian **Batik Kawung** geometric craft (four-petal clarity, balance, and academic integrity), bundled local fonts, auto-start illuminated 4-step guided tour (replayable via `Guide`), and verified `0 px` horizontal overflow from `320px` phones through `1440px` desktops.
 
 ## Quickstart & Reproducible Tests
 
-Requires Node.js 18+ (zero external npm packages needed for core engine, tests, or benchmark).
+Requires Node.js 18+ (zero external npm packages required for core engine, ML training, tests, or benchmark).
 
 ```bash
 git clone https://github.com/renxlice/bisik-prep.git
 cd bisik-prep
 
-# Run all 21 automated unit, security, bilingual speech, and 4-way export parity tests
+# Run all 28 automated unit, ML benchmark, Local AI guardrail, security, and export parity tests
 npm test
 
 # Run the 142-page multi-document contradiction audit benchmark
@@ -51,6 +56,6 @@ npx serve .
 
 ## Prior Work & AI Usage Disclosure (Cosmo Hacks 2026 Compliance)
 
-- **What was built completely new during Cosmo Hacks 2026 (Dec 19, 2026 to Jan 18, 2027):** The entire `bisik-prep` standalone web application (`index.html`, `styles.css`, `app.js`, `sw.js`), the unit-aware Cross-Document Contradiction Auditor (`src/auditor/contradiction-engine.mjs`), the Bilingual EN/ID Oral Rehearsal & Speech Pacing Coach (`src/rehearsal/speech-coach.mjs`), the 4-way synced Anki/Checklist/Synced-Slides/JSON Exporter (`src/export/study-exporter.mjs`), both Student & Community Life sample corpora (`src/samples/student-corpora.mjs`), all 21 automated tests, and the 142-page audit benchmark suite.
-- **Prior work disclosure:** The coordinate-aware PDF table clustering concept (`reconstructPdfPageItems`) and OOXML `word/charts/*.xml` extraction pattern (`parseOoxmlChartXml`) were adapted from earlier open-source document parsing ideas; all PowerPoint DrawingML parsing, contradiction detection, polarity checks, live patching and exact-item Undo, bilingual oral rehearsal coaching, security hardening, study export, and web UI software in this repository were engineered from scratch during the Cosmo Hacks 2026 build window.
-- **AI tool disclosure:** Built as a solo undergraduate submission. AI coding assistants were used selectively during responsive CSS refinement, test-case scaffolding, and regex edge-case verification, while all architecture, contradiction-matching heuristics, security hardening, benchmark design, and testing were directed and verified by the author.
+- **What was built completely new during Cosmo Hacks 2026 (Dec 19, 2026 to Jan 18, 2027):** The entire `bisik-prep` standalone Keynote-stage web application (`index.html`, `styles.css`, `app.js`, `sw.js`, `assets/logo-mark.svg`), the unit-aware Cross-Document Contradiction Auditor (`src/auditor/contradiction-engine.mjs`), the pure-JS 8-feature L2 Academic Risk Classifier and 60-pair synthetic benchmark (`src/ml/academic-risk-model.mjs`), the Grounded Local Defense AI Copilot with Academic Integrity Guardrail (`src/ai/local-defense-coach.mjs`), the Bilingual EN/ID Oral Rehearsal Coach (`src/rehearsal/speech-coach.mjs`), the hardened 4-way Study Exporter (`src/export/study-exporter.mjs`), both Student & Community Life corpora, and all 28 automated tests.
+- **Prior work disclosure:** The coordinate-aware PDF table clustering concept (`reconstructPdfPageItems`) and OOXML `word/charts/*.xml` extraction pattern (`parseOoxmlChartXml`) draw from earlier open-source document parsing ideas; all PowerPoint DrawingML parsing, contradiction detection, polarity checks, browser-local L2 ML training, Local Defense AI, live sync/Undo, bilingual oral coaching, security hardening, study export, and web UI in this repository were engineered from scratch during the Cosmo Hacks 2026 build window.
+- **AI tool disclosure:** Built as a solo undergraduate submission. AI coding assistants were used selectively for responsive CSS debugging, synthetic benchmark pair expansion, and edge-case test scaffolding, while all system architecture, L2 feature engineering, security controls, integrity guardrails, and QA verification were directed and verified by the author.

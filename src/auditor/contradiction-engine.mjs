@@ -40,7 +40,7 @@ const METRIC_DOMAINS = [
 
 // Regex capturing structured numeric mentions with optional currency/unit markers
 // Note: `%` is a non-word character so it must NOT have a trailing `\b`!
-const NUM_CLAIM_RE = /(\$\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?|Rp\.?\s*\d{1,3}(?:[.,]\d{3})+|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s*(?:%|(?:ms|kg|lbs|lb|watts|w|mah|sec|hours|hrs|rpm)\b)|\b0\.\d{2,4}\b|\b\d{2,6}(?=\s+(?:student\s+)?(?:students|participants|samples|respondents|volunteers|schools|workshops|trials|sampel|responden|mahasiswa|siswa|peserta)\b))/gi;
+const NUM_CLAIM_RE = /(\$\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?|Rp\.?\s*\d{1,3}(?:[.,]\d{3})+|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\s*(?:%|(?:ms|kg|lbs|lb|watts|w|mah|sec|hours|hrs|rpm)\b)|\b0\.\d{2,4}\b|\b\d{2,6}(?=(?:\s+[a-z][a-z-]{1,18}){0,2}\s+(?:students|participants|samples|respondents|volunteers|schools|workshops|trials|sampel|responden|mahasiswa|siswa|peserta)\b))/gi;
 
 function parseNumericToken(raw) {
   const s = raw.trim();
@@ -92,9 +92,9 @@ function extractContextKeywords(sentenceLower) {
 function detectPrimaryMetricDomain(sentenceLower, tokenStart, tokenEnd, unit = "count") {
   let best = null;
   let bestDist = Infinity;
-  // Tight local window around the numeric token (34 chars before, 30 chars after to cover modifiers like "held-out student samples")
-  const wStart = Math.max(0, tokenStart - 34);
-  const wEnd = Math.min(sentenceLower.length, tokenEnd + 30);
+  // Local window around the numeric token (48 chars before, 34 chars after to cover Indonesian/English modifiers)
+  const wStart = Math.max(0, tokenStart - 48);
+  const wEnd = Math.min(sentenceLower.length, tokenEnd + 34);
   const win = sentenceLower.slice(wStart, wEnd);
   const relStart = tokenStart - wStart;
   const relEnd = tokenEnd - wStart;
@@ -242,7 +242,7 @@ function isIntentionalComparison(claimA, claimB) {
  *
  * @param {Array<{ name: string, role?: string, pages: Array<{ page: number, unitLabel?: string, text: string }> }>} documents
  */
-export function auditDocumentsForContradictions(documents) {
+export function auditDocumentsForContradictions(documents, mlRiskScorer = null) {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const claims = extractQuantitativeClaims(documents);
   const contradictions = [];
@@ -415,8 +415,18 @@ export function auditDocumentsForContradictions(documents) {
     }
   }
 
-  // Sort high severity first
-  contradictions.sort((x, y) => (x.severity === y.severity ? 0 : x.severity === "high" ? -1 : 1));
+  // Optional transparent L2 ML risk scoring hook (zero breaking changes for existing callers)
+  if (typeof mlRiskScorer === "function") {
+    for (const c of contradictions) {
+      c.mlRisk = mlRiskScorer(c);
+    }
+  }
+
+  // Sort high severity first (and by L2 risk probability when available)
+  contradictions.sort((x, y) => {
+    if (x.severity !== y.severity) return x.severity === "high" ? -1 : 1;
+    return (y.mlRisk?.probability || 0) - (x.mlRisk?.probability || 0);
+  });
 
   // Flag high-impact quantitative claims on slides that lack explicit citations
   const uncitedSlideClaims = claims

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- Bisik Prep: Flat geometric Espresso & Terracotta academic mark with Batik Kawung center dot -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#1A1411"/>
+  <rect x="16" y="13" width="6.5" height="38" rx="3.25" fill="#F6F3EC"/>
+  <path d="M28 22 A14 14 0 0 1 28 50" stroke="#F6F3EC" stroke-width="6" stroke-linecap="round"/>
+  <path d="M28 29 A7 7 0 0 1 28 43" stroke="#C5BBB3" stroke-width="4.2" stroke-linecap="round"/>
+  <circle cx="29" cy="36" r="4.5" fill="#E05A2B"/>
+</svg>

@@ -6,46 +6,78 @@ import {
   parsePptxSlideXml,
   parsePlainDocument
 } from "./src/parsers/document-parsers.mjs";
-import { auditDocumentsForContradictions, applyContradictionFix } from "./src/auditor/contradiction-engine.mjs";
-import { generatePracticeQuestions, evaluateRehearsalResponse, buildExpectedNumberRegex } from "./src/rehearsal/speech-coach.mjs";
-import { buildAnkiCsv, buildRevisionChecklistMarkdown, buildSyncedPatchMarkdown, buildAuditJsonReport } from "./src/export/study-exporter.mjs";
-import { loadThesisDefenseSample, loadCommunityRoboticsSample } from "./src/samples/student-corpora.mjs";
+import {
+  auditDocumentsForContradictions,
+  applyContradictionFix
+} from "./src/auditor/contradiction-engine.mjs";
+import {
+  getTrainedAcademicModel,
+  scoreAcademicConflict,
+  runAcademicEvaluation
+} from "./src/ml/academic-risk-model.mjs";
+import {
+  buildDefenseBrief,
+  buildDefensePrompts,
+  askLocalDefenseCoach
+} from "./src/ai/local-defense-coach.mjs";
+import {
+  generatePracticeQuestions,
+  evaluateRehearsalResponse
+} from "./src/rehearsal/speech-coach.mjs";
+import {
+  buildAnkiCsv,
+  buildRevisionChecklistMarkdown,
+  buildSyncedPatchMarkdown,
+  buildAuditJsonReport
+} from "./src/export/study-exporter.mjs";
+import {
+  loadThesisDefenseSample,
+  loadCommunityRoboticsSample
+} from "./src/samples/student-corpora.mjs";
 
-const RING_CIRCUMFERENCE = 2 * Math.PI * 30; // r = 30 -> 188.495
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
-const state = {
-  scenarioTitle: "",
-  activeSampleKey: "thesis",
-  isCustomUpload: false,
-  originalDocuments: [],
-  documents: [],
-  appliedPatches: [],
-  appliedPatchRecords: [],
-  undoStack: [],
-  report: null,
-  questions: [],
-  activeQuestionIdx: 0,
-  queueView: "conflicts", // "conflicts" | "uncited"
-  selectedQueueIdx: 0,
-  displayedScore: 0,
-  scoreRaf: null,
-  isRehearsing: false,
-  rehearsalSessionId: 0,
-  speechLang: "en-US",
-  speechActive: false,
-  speechRestarts: 0,
-  recognition: null,
-  timerInterval: null,
-  elapsedSec: 0,
-  audioCtx: null,
-  audioStream: null,
-  audioRaf: null
+const TOUR_STORAGE_KEY = "bisik_prep_student_v13_tour_seen";
+
+const SCENARIOS = {
+  thesis: loadThesisDefenseSample,
+  robotics: loadCommunityRoboticsSample
 };
 
-const $ = (id) => document.getElementById(id);
+let patchSeq = 0;
 
-function escapeHtml(str) {
-  return String(str || "")
+const state = {
+  scenarioKey: "thesis",
+  isCustomUpload: false,
+  title: "",
+  originalDocs: [],
+  workingDocs: [],
+  audit: null,
+  appliedPatches: [],
+  selectedId: null,
+  heroPreviewSynced: false,
+  hasPracticed: false,
+  slotAFile: null,
+  slotBFile: null,
+  questions: [],
+  activeQuestionId: null,
+  speechLang: "en-US",
+  recognition: null,
+  isRecording: false,
+  recordStartTs: 0,
+  timerInterval: 0,
+  activeFolioTab: "export",
+  activeExportTab: "checklist",
+  chatHistory: [],
+  model: null,
+  evaluation: null,
+  tourIndex: 0,
+  tourActive: false
+};
+
+function esc(str) {
+  return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -53,1514 +85,1112 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-function safeStorageGet(key) {
-  try { return window.localStorage.getItem(key); } catch (_) { return null; }
-}
-function safeStorageSet(key, val) {
-  try { window.localStorage.setItem(key, val); } catch (_) {}
-}
-
-function highlightTermInSentence(sentence, term, cssClass) {
-  const safeSentence = escapeHtml(sentence);
-  if (!term) return safeSentence;
-  const safeTerm = escapeHtml(term);
-  const escRe = safeTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return safeSentence.replace(new RegExp(escRe, "i"), (m) => `<mark class="${cssClass}">${m}</mark>`);
-}
-
-let toastTimer = null;
 function showToast(msg) {
-  const shelf = $("toast-shelf");
+  const shelf = $("#toast-shelf");
   if (!shelf) return;
-  if (toastTimer) clearTimeout(toastTimer);
-  shelf.innerHTML = "";
-  const item = document.createElement("div");
-  item.className = "toast-item";
-  item.textContent = msg;
-  shelf.appendChild(item);
-  toastTimer = setTimeout(() => {
-    item.classList.add("is-out");
-    setTimeout(() => item.remove(), 220);
+  const el = document.createElement("div");
+  el.className = "toast-item";
+  el.textContent = msg;
+  shelf.appendChild(el);
+  setTimeout(() => {
+    el.classList.add("is-out");
+    setTimeout(() => el.remove(), 160);
   }, 2400);
 }
 
-function setStatus(msg, isError = false) {
-  const el = $("upload-status");
-  if (!el) return;
-  el.textContent = msg;
-  el.style.color = isError ? "#b83d14" : "#15803d";
+function highlightToken(text, token, cls) {
+  const s = String(text || "");
+  if (!token) return esc(s);
+  const idx = s.indexOf(token);
+  if (idx < 0) return esc(s);
+  return `${esc(s.slice(0, idx))}<span class="${cls}">${esc(token)}</span>${esc(s.slice(idx + token.length))}`;
 }
 
-function animateReadinessRing(targetScore, conflictsCount) {
-  const ringWrap = $("readiness-ring-wrap");
-  const ringEl = $("ring-progress");
-  const valEl = $("ring-val");
-  const statusEl = $("vault-readiness-status");
-  if (!ringEl || !valEl) return;
-
-  const isReady = conflictsCount === 0 && targetScore >= 85;
-  ringWrap?.classList.toggle("is-ready", isReady);
-  if (statusEl) {
-    statusEl.classList.toggle("is-ready", isReady);
-    if (conflictsCount === 0 && targetScore >= 85) {
-      statusEl.textContent = "Ready to present";
-    } else if (conflictsCount === 0) {
-      statusEl.textContent = "All numbers match";
-    } else if (conflictsCount === 1) {
-      statusEl.textContent = "1 slide number needs syncing";
-    } else {
-      statusEl.textContent = `${conflictsCount} slide numbers need syncing`;
-    }
-  }
-
-  const offset = RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(100, targetScore)) / 100);
-  ringEl.setAttribute("stroke-dasharray", RING_CIRCUMFERENCE.toFixed(1));
-  ringEl.setAttribute("stroke-dashoffset", offset.toFixed(1));
-
-  if (state.scoreRaf) cancelAnimationFrame(state.scoreRaf);
-  const startVal = state.displayedScore;
-  const delta = targetScore - startVal;
-  const t0 = performance.now();
-  const dur = 360;
-
-  const step = (now) => {
-    const p = Math.min(1, (now - t0) / dur);
-    const eased = 1 - Math.pow(1 - p, 3);
-    const current = Math.round(startVal + delta * eased);
-    valEl.textContent = String(current);
-    state.displayedScore = current;
-    if (p < 1) state.scoreRaf = requestAnimationFrame(step);
+function shortMetricName(metric) {
+  const map = {
+    "Validation / Test Accuracy": "Validation accuracy",
+    "Sample / Dataset Size": "Sample size",
+    "Latency / Runtime": "Speed / latency",
+    "Budget / Funding / Cost": "Grant budget",
+    "Robot / Prototype Weight": "Robot weight",
+    "Community Outreach Reach": "Students reached",
+    "Statistical Significance Conclusion": "Result conclusion"
   };
-  state.scoreRaf = requestAnimationFrame(step);
+  return map[metric] || metric;
 }
 
-function updateTabIndicator() {
-  const tabs = $("workspace-tabs");
-  const ind = $("tab-indicator");
-  const active = tabs?.querySelector(".tab.active");
-  if (!tabs || !ind || !active) return;
-  ind.style.width = `${active.offsetWidth}px`;
-  ind.style.transform = `translateX(${active.offsetLeft}px)`;
+function toggleUploadModal(open) {
+  $("#upload-modal")?.classList.toggle("hidden", !open);
 }
 
-function syncWorkspaceButtons() {
-  const bThesis = $("btn-sample-thesis");
-  const bRob = $("btn-sample-robotics");
-  const bUp = $("drop-zone");
-  bThesis?.classList.toggle("is-active", !state.isCustomUpload && state.activeSampleKey === "thesis");
-  bRob?.classList.toggle("is-active", !state.isCustomUpload && state.activeSampleKey === "robotics");
-  bUp?.classList.toggle("is-active", state.isCustomUpload);
+function setSkeleton(show) {
+  $("#stage-skeleton")?.classList.toggle("hidden", !show);
+  $("#proof-work-area")?.classList.toggle("hidden", show);
 }
 
-function runAuditAndRender(documents, title, isCustomUpload = false, preservePatchHistory = false) {
-  stopRehearsal(false);
-  state.elapsedSec = 0;
-  state.scenarioTitle = title;
-  state.isCustomUpload = isCustomUpload;
-  if (!preservePatchHistory) {
-    state.originalDocuments = documents;
+function runLocalAudit(docs) {
+  return auditDocumentsForContradictions(docs, (c) => scoreAcademicConflict(c, state.model));
+}
+
+function getUnifiedIssues() {
+  const open = (state.audit?.contradictions || []).map((c) => ({ ...c, isSynced: false }));
+  const done = state.appliedPatches.map((p) => ({
+    id: p.patchUid,
+    metric: p.metric,
+    kind: "numeric",
+    severity: "synced",
+    deltaFormatted: p.deltaFormatted || "Fixed",
+    claimA: { docName: p.docName, page: p.page, location: p.location, rawValue: p.beforeValue, sentence: p.beforeSnippet },
+    claimB: { docName: p.sourceDocName || "", page: p.sourcePage || 1, location: p.sourceLocation, rawValue: p.afterValue, sentence: p.sourceSnippet || `Verified source records ${p.afterValue}.` },
+    mlRisk: p.mlRisk || { probabilityPct: 5, contributions: [] },
+    isSynced: true
+  }));
+  return [...open, ...done];
+}
+
+function loadScenario(key, withSkeleton = true, scrollToDesk = false) {
+  const factory = SCENARIOS[key];
+  if (!factory) return;
+
+  const apply = () => {
+    const sc = factory();
+    state.scenarioKey = key;
+    state.isCustomUpload = false;
+    state.heroPreviewSynced = false;
+    state.hasPracticed = false;
+    state.title = sc.title;
+    state.originalDocs = structuredClone(sc.documents);
+    state.workingDocs = structuredClone(sc.documents);
     state.appliedPatches = [];
-    state.appliedPatchRecords = [];
-    state.undoStack = [];
-    state.queueView = "conflicts";
-    state.selectedQueueIdx = 0;
+    state.chatHistory = [];
+    state.audit = runLocalAudit(state.workingDocs);
+    state.selectedId = state.audit.contradictions[0]?.id || null;
+    state.questions = generatePracticeQuestions(state.audit);
+    state.activeQuestionId = state.questions[0]?.id || null;
+    if ($("#qa-input")) $("#qa-input").value = "";
+    $("#coach-feedback")?.classList.add("hidden");
+    if ($("#rehearsal-transcript")) $("#rehearsal-transcript").value = "";
+    renderAll();
+    if (scrollToDesk) $("#desk-proof")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  if (withSkeleton) {
+    setSkeleton(true);
+    setTimeout(() => { apply(); setSkeleton(false); }, 180);
+  } else {
+    apply();
   }
-  state.documents = documents;
-  state.report = auditDocumentsForContradictions(documents);
-  state.questions = generatePracticeQuestions(state.report);
-  state.activeQuestionIdx = 0;
-
-  syncWorkspaceButtons();
-  $("rehearsal-transcript").value = "";
-  $("coach-feedback").classList.add("hidden");
-
-  renderStudioHeader();
-  renderEditorialWorkbench();
-  renderRehearsal();
-  renderExportPreviews();
-  requestAnimationFrame(updateTabIndicator);
 }
 
-function renderStudioHeader() {
-  const s = state.report.summary;
-  animateReadinessRing(s.readinessScore, s.contradictionsFound);
-
-  const clearBtn = state.isCustomUpload
-    ? `<button id="btn-clear-uploads" class="v-clear-btn" type="button">Reset sample</button>`
-    : "";
-
-  $("vault-files").innerHTML =
-    state.documents
-      .map((d) => `<span class="st-file-chip">${escapeHtml(d.name)}<span>${d.pages.length} ${d.role === "slides" ? "slides" : "pg"}</span></span>`)
-      .join("") +
-    clearBtn;
-
-  if (state.isCustomUpload) {
-    $("btn-clear-uploads")?.addEventListener("click", () => {
-      state.activeSampleKey = "thesis";
-      const pack = loadThesisDefenseSample();
-      runAuditAndRender(pack.documents, pack.title, false);
-      setStatus("");
-      showToast("Restored Thesis Defense sample");
-    });
+function runAuditAndRender() {
+  state.audit = runLocalAudit(state.workingDocs);
+  const unified = getUnifiedIssues();
+  if (!unified.some((x) => x.id === state.selectedId)) {
+    state.selectedId = unified[0]?.id || null;
   }
-
-  $("vault-metrics").textContent = `${s.documentsScanned} ${s.documentsScanned === 1 ? "file" : "files"} · ${s.elapsedMs} ms local audit`;
-  $("badge-conflicts").textContent = String(s.contradictionsFound);
-  $("badge-questions").textContent = String(state.questions.length);
+  state.questions = generatePracticeQuestions(state.audit);
+  if (!state.questions.some((q) => q.id === state.activeQuestionId)) {
+    state.activeQuestionId = state.questions[0]?.id || null;
+  }
+  renderAll();
 }
 
-// Build combined ledger items: unresolved conflicts + already-synced patches (so items never vanish abruptly!)
-function getConflictLedgerList() {
-  const items = [];
-  for (const c of state.report.contradictions || []) {
-    items.push({ type: "conflict", resolved: false, conflict: c });
-  }
-  for (let i = state.appliedPatches.length - 1; i >= 0; i--) {
-    items.push({ type: "patch", resolved: true, patch: state.appliedPatches[i], patchIndex: i });
-  }
-  return items;
+function renderAll() {
+  renderHero3DDeck();
+  renderJourneyBar();
+  renderDeskHeader();
+  renderProofView();
+  renderAiStudio();
+  renderRehearsalView();
+  renderMlProof();
+  renderExportSheet();
 }
 
-function renderEditorialWorkbench() {
-  const conflictItems = getConflictLedgerList();
-  const uncitedItems = state.report.uncitedSlideClaims || [];
+function renderJourneyBar() {
+  const openCount = (state.audit?.contradictions || []).length;
+  const fixedCount = state.appliedPatches.length;
+  const docCount = state.workingDocs.length;
 
-  $("qf-conflicts-count").textContent = String(state.report.contradictions.length);
-  $("qf-uncited-count").textContent = String(uncitedItems.length);
+  $("#jb-step-1-sub").textContent = state.isCustomUpload
+    ? `Checking your ${docCount} files privately`
+    : `${state.scenarioKey === "robotics" ? "Robotics Grant" : "Thesis"} example (${docCount} files)`;
 
-  document.querySelectorAll(".lf-btn").forEach((b) => {
-    b.classList.toggle("is-active", b.dataset.queueView === state.queueView);
+  const s2 = $("#jb-step-2");
+  const s3 = $("#jb-step-3");
+  if (openCount === 0) {
+    s2.classList.remove("is-current");
+    s2.classList.add("is-done");
+    $("#jb-step-2-sub").textContent = fixedCount > 0 ? `All ${fixedCount} mistakes fixed!` : "No mistakes found!";
+    s3.classList.toggle("is-done", state.hasPracticed);
+    s3.classList.toggle("is-current", !state.hasPracticed);
+    $("#jb-step-3-sub").textContent = state.hasPracticed ? "Q&A practiced · Ready to download!" : "Practice Q&A & download fixed slides";
+  } else {
+    s2.classList.add("is-current");
+    s2.classList.remove("is-done");
+    $("#jb-step-2-sub").textContent = `${openCount} mismatch${openCount === 1 ? "" : "es"} left to fix`;
+    s3.classList.toggle("is-done", state.hasPracticed);
+    s3.classList.remove("is-current");
+    $("#jb-step-3-sub").textContent = state.hasPracticed ? "Q&A practiced!" : "Rehearse Q&A & save fixed slides";
+  }
+}
+
+function renderHero3DDeck() {
+  $$(".hero-pack-btn[data-scenario]").forEach((b) => {
+    b.classList.toggle("is-active", !state.isCustomUpload && b.dataset.scenario === state.scenarioKey);
   });
 
-  const activeList = state.queueView === "conflicts" ? conflictItems : uncitedItems;
-  if (state.selectedQueueIdx >= activeList.length) {
-    state.selectedQueueIdx = Math.max(0, activeList.length - 1);
+  const items = getUnifiedIssues();
+  const top = items[0];
+
+  const syncedMode = state.heroPreviewSynced || (top && top.isSynced) || !top;
+  $("#btn-3d-draft").classList.toggle("is-active", !syncedMode);
+  $("#btn-3d-synced").classList.toggle("is-active", syncedMode);
+
+  const slideCard = $("#hero-slide-card");
+  slideCard.classList.toggle("is-synced", syncedMode);
+
+  if (!top) {
+    $("#h3-ref-loc").textContent = "Verified report";
+    $("#h3-ref-val").textContent = "100%";
+    $("#h3-ref-line").textContent = "Every number across your slides and report matches cleanly.";
+    $("#h3-slide-label").textContent = "YOUR SLIDE (VERIFIED)";
+    $("#h3-slide-loc").textContent = "Ready to present";
+    $("#h3-slide-val").textContent = "100%";
+    $("#h3-slide-val").className = "c3-num is-ok";
+    $("#h3-slide-badge").textContent = "MATCHES REPORT";
+    $("#h3-slide-badge").className = "c3-badge is-ok";
+    $("#h3-slide-line").textContent = "Zero mismatched numbers detected across your files.";
+    $("#h3-risk-pill").textContent = "Ready for Q&A";
+    $("#h3-risk-pill").parentElement.className = "c3-foot-row is-ok";
+    return;
   }
 
-  const listEl = $("ledger-items");
-  const footEl = $("ledger-footer");
-  const stageEl = $("proof-stage");
+  $("#h3-ref-loc").textContent = top.claimB.location;
+  $("#h3-ref-val").textContent = top.claimB.rawValue;
+  $("#h3-ref-line").textContent = top.claimB.sentence.slice(0, 92) + (top.claimB.sentence.length > 92 ? "..." : "");
+  $("#h3-slide-loc").textContent = top.claimA.location;
 
-  // Single-file guidance when user uploaded only 1 document so far
-  if (state.documents.length < 2) {
-    const singleName = escapeHtml(state.documents[0]?.name || "your file");
-    listEl.innerHTML = `<div class="ledger-row is-active"><div class="lr-title">${singleName}</div><div class="lr-loc">Waiting for 2nd file</div></div>`;
-    footEl.innerHTML = "";
-    stageEl.innerHTML = `
-      <div class="empty-proof">
-        <h3>Add a second file to start comparing</h3>
-        <p>You loaded <strong>${singleName}</strong> locally (0 bytes uploaded). Drop or upload your slide deck, report, or budget sheet so Bisik Prep can check for conflicting numbers across both documents.</p>
-        <label class="btn btn-primary" for="file-input">Upload 2nd file</label>
+  if (syncedMode) {
+    $("#h3-slide-label").textContent = "YOUR SLIDE (FIXED)";
+    $("#h3-slide-val").textContent = top.claimB.rawValue;
+    $("#h3-slide-val").className = "c3-num is-ok";
+    $("#h3-slide-badge").textContent = "MATCHES REPORT";
+    $("#h3-slide-badge").className = "c3-badge is-ok";
+    $("#h3-slide-line").textContent = top.claimA.sentence.replace(top.claimA.rawValue, top.claimB.rawValue).slice(0, 92);
+    $("#h3-risk-pill").textContent = "Fixed in 1 click · Safe to present";
+    $("#h3-risk-pill").parentElement.className = "c3-foot-row is-ok";
+  } else {
+    $("#h3-slide-label").textContent = "YOUR SLIDE SAYS (OUTDATED)";
+    $("#h3-slide-val").textContent = top.claimA.rawValue;
+    $("#h3-slide-val").className = "c3-num is-err";
+    $("#h3-slide-badge").textContent = `MISMATCH: ${top.deltaFormatted.toUpperCase()}`;
+    $("#h3-slide-badge").className = "c3-badge";
+    $("#h3-slide-line").textContent = top.claimA.sentence.slice(0, 92) + (top.claimA.sentence.length > 92 ? "..." : "");
+    $("#h3-risk-pill").textContent = "Likely examiner question · Fix in 1 click";
+    $("#h3-risk-pill").parentElement.className = "c3-foot-row";
+  }
+}
+
+function renderDeskHeader() {
+  const open = state.audit?.contradictions || [];
+  const done = state.appliedPatches.length;
+  const score = state.audit?.summary?.readinessScore ?? 100;
+  const elapsed = state.audit?.summary?.elapsedMs ?? 0.4;
+
+  $("#stage-kicker").textContent = `STEP 1 & 2 · ${state.title.toUpperCase()}`;
+  $("#stage-title").textContent = open.length === 0
+    ? "Great! Every number on your slides matches your report"
+    : `We found ${open.length} number${open.length === 1 ? "" : "s"} on your slides that ${open.length === 1 ? "does" : "do"} not match your report`;
+  $("#stage-sub").innerHTML = open.length === 0
+    ? "Your deck is aligned with your verified report. Practice your Q&amp;A below or download your updated slides."
+    : "Select each mistake below to see what is wrong, then click <strong>Fix slide</strong> so your slides match your report.";
+
+  $("#live-latency").textContent = `Checked locally in ${elapsed} ms`;
+
+  const arc = $("#rr-arc");
+  arc.style.strokeDashoffset = String(Math.max(0, 100.53 * (1 - score / 100)));
+  arc.classList.toggle("is-ok", open.length === 0);
+  $("#rr-score").textContent = `${score} / 100`;
+  $("#rr-status").textContent = open.length === 0 ? "Ready to present" : `${open.length} mistake${open.length === 1 ? "" : "s"} left`;
+
+  const openNumeric = open.filter((c) => c.kind !== "polarity").length;
+  const btnAll = $("#btn-sync-all");
+  btnAll.classList.toggle("hidden", openNumeric === 0);
+  btnAll.textContent = `Fix all ${openNumeric} mistake${openNumeric === 1 ? "" : "s"} at once`;
+  $("#btn-reset-all").classList.toggle("hidden", done === 0);
+  $("#btn-clear-uploads").classList.toggle("hidden", !state.isCustomUpload);
+  $("#solved-banner").classList.toggle("hidden", !(open.length === 0 && done > 0));
+
+  $("#file-chip-list").innerHTML = state.workingDocs.map((d) => {
+    const isSlide = d.role === "slides";
+    return `<span class="f-chip">${esc(d.name)}<small class="${isSlide ? "" : "is-ref"}">${isSlide ? "SLIDES" : "REPORT"}</small></span>`;
+  }).join("");
+}
+
+function renderProofView() {
+  const items = getUnifiedIssues();
+  const bar = $("#issue-bar");
+  const whyBox = $("#plain-why-box");
+  const sheets = $("#proof-sheets");
+  const uncited = state.audit?.uncitedSlideClaims || [];
+
+  $("#uncited-count").textContent = String(uncited.length);
+  $("#uncited-list").innerHTML = uncited.length
+    ? uncited.map((u) => `<div><strong>${esc(u.location)}</strong> shows <strong>${esc(u.rawValue)}</strong> (${esc(shortMetricName(u.domainLabel))}) without naming which Table or Figure it came from.</div>`).join("")
+    : `<div>Nice work: every key number on your slides names its source table or figure.</div>`;
+
+  if (!items.length) {
+    bar.innerHTML = "";
+    whyBox.className = "plain-why-box is-ok";
+    whyBox.innerHTML = `<strong>All clear:</strong> Every comparable number across your slides and report agrees cleanly.`;
+    sheets.innerHTML = `
+      <div class="doc-sheet is-slide is-synced">
+        <div class="ds-top"><span class="ds-kind">NO MISMATCHES FOUND</span><span class="ds-loc">100% consistent</span></div>
+        <div class="ds-figure-stage"><div class="ds-fig-row"><span class="ds-big is-ok">All Match</span></div><span class="ds-stamp is-ok">SAFE TO PRESENT</span></div>
+        <p class="ds-excerpt">Your slide figures match your report. Continue to Step 3 below to practice answering examiner questions aloud.</p>
       </div>`;
     return;
   }
 
-  // Render Left Ledger Queue
-  if (state.queueView === "conflicts") {
-    if (conflictItems.length === 0) {
-      listEl.innerHTML = `<div class="ledger-row is-resolved is-active"><div class="lr-top"><div class="lr-title-wrap"><span class="lr-check" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span><span class="lr-title">All numbers aligned</span></div></div></div>`;
-    } else {
-      listEl.innerHTML = conflictItems
-        .map((item, idx) => {
-          const active = idx === state.selectedQueueIdx ? "is-active" : "";
-          if (!item.resolved) {
-            const c = item.conflict;
-            const shortLoc = `${c.claimA.unitLabel} ${c.claimA.page}`;
-            return `
-              <button class="ledger-row ${active}" data-lidx="${idx}" type="button">
-                <div class="lr-top">
-                  <div class="lr-title-wrap">
-                    <span class="lr-dot ${c.severity === "medium" ? "is-medium" : ""}"></span>
-                    <span class="lr-title">${escapeHtml(c.metric)}</span>
-                  </div>
-                  <span class="lr-loc">${escapeHtml(shortLoc)}</span>
-                </div>
-                <div class="lr-diff">
-                  <span class="lr-old">${escapeHtml(c.claimA.rawValue)}</span>
-                  <span class="lr-arrow">&rarr;</span>
-                  <span class="lr-new">${escapeHtml(c.claimB.rawValue)}</span>
-                </div>
-              </button>`;
-          }
-          const p = item.patch;
-          return `
-            <button class="ledger-row is-resolved ${active}" data-lidx="${idx}" type="button">
-              <div class="lr-top">
-                <div class="lr-title-wrap">
-                  <span class="lr-check" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                  <span class="lr-title">${escapeHtml(p.metric)}</span>
-                </div>
-                <span class="lr-loc">Synced</span>
-              </div>
-              <div class="lr-diff">
-                <span class="lr-old">${escapeHtml(p.beforeValue)}</span>
-                <span class="lr-arrow">&rarr;</span>
-                <span class="lr-new">${escapeHtml(p.afterValue)}</span>
-              </div>
-            </button>`;
-        })
-        .join("");
-    }
+  bar.innerHTML = items.map((item, i) => {
+    const active = item.id === state.selectedId;
+    const diffShort = item.isSynced ? "Fixed" : item.kind === "polarity" ? "Opposite claim" : `${item.claimA.rawValue} -> ${item.claimB.rawValue}`;
+    return `
+      <button type="button" class="ib-tab ${active ? "is-active" : ""} ${item.isSynced ? "is-synced" : ""}" data-id="${esc(item.id)}" role="tab" aria-selected="${active}">
+        <span class="ib-idx">0${i + 1}</span>
+        <span>${esc(shortMetricName(item.metric))}</span>
+        <span class="ib-diff">${esc(diffShort)}</span>
+      </button>`;
+  }).join("");
 
-    // Left Ledger Footer Actions (Sync all / Reset all)
-    const remainingNumeric = state.report.contradictions.filter((c) => c.kind !== "polarity").length;
-    if (remainingNumeric > 0 || state.appliedPatches.length > 0) {
-      footEl.innerHTML = `
-        ${remainingNumeric > 0 ? `<button id="btn-sync-all" class="btn btn-primary btn-xs" type="button">Sync all ${remainingNumeric} slides</button>` : ""}
-        ${state.appliedPatches.length > 0 ? `<button id="btn-reset-patches" class="btn btn-secondary btn-xs" type="button">Reset fixes</button>` : ""}
-      `;
-      $("btn-sync-all")?.addEventListener("click", () => {
-        let docs = state.documents;
-        let rep = state.report;
-        let count = 0;
-        for (let guard = 0; guard < 60; guard++) {
-          const nextConflict = rep.contradictions.find((c) => c.kind !== "polarity");
-          if (!nextConflict) break;
-          const res = applyContradictionFix(docs, nextConflict);
-          if (!res.patch) break;
-          state.undoStack.push(docs);
-          state.appliedPatches.push(res.patch);
-          state.appliedPatchRecords.push({ conflict: nextConflict, patch: res.patch });
-          docs = res.documents;
-          rep = auditDocumentsForContradictions(docs);
-          count += 1;
-        }
-        if (count > 0) {
-          state.selectedQueueIdx = 0;
-          runAuditAndRender(docs, state.scenarioTitle, state.isCustomUpload, true);
-          showToast(`Synced ${count} slides · Readiness ${state.report.summary.readinessScore}/100`);
-        }
-      });
-      $("btn-reset-patches")?.addEventListener("click", () => {
-        runAuditAndRender(state.originalDocuments, state.scenarioTitle, state.isCustomUpload, false);
-        showToast("Restored original slides");
-      });
-    } else {
-      footEl.innerHTML = "";
-    }
-  } else {
-    // Uncited claims ledger
-    if (uncitedItems.length === 0) {
-      listEl.innerHTML = `<div class="ledger-row is-resolved is-active"><div class="lr-title">All slide metrics are cited</div></div>`;
-    } else {
-      listEl.innerHTML = uncitedItems
-        .map((u, idx) => {
-          const active = idx === state.selectedQueueIdx ? "is-active" : "";
-          return `
-            <button class="ledger-row ${active}" data-lidx="${idx}" type="button">
-              <div class="lr-top">
-                <div class="lr-title-wrap">
-                  <span class="lr-dot is-cite"></span>
-                  <span class="lr-title">${escapeHtml(u.domainLabel)}</span>
-                </div>
-                <span class="lr-loc">${escapeHtml(u.unitLabel)} ${u.page}</span>
-              </div>
-              <div class="lr-diff">
-                <span class="lr-old">${escapeHtml(u.rawValue)}</span>
-                <span class="lr-loc">No source label</span>
-              </div>
-            </button>`;
-        })
-        .join("");
-    }
-    footEl.innerHTML = "";
-  }
-
-  listEl.querySelectorAll(".ledger-row[data-lidx]").forEach((row) => {
-    row.addEventListener("click", () => {
-      state.selectedQueueIdx = Number(row.dataset.lidx);
-      renderEditorialWorkbench();
-      if (window.innerWidth < 960) {
-        stageEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
-    });
+  bar.querySelectorAll("[data-id]").forEach((btn) => {
+    btn.addEventListener("click", () => { state.selectedId = btn.dataset.id; renderProofView(); });
   });
 
-  // Render Right Spacious Focused Proof Sheet
-  renderProofStage(activeList, stageEl);
-}
+  const selected = items.find((x) => x.id === state.selectedId) || items[0];
+  const idx = items.findIndex((x) => x.id === selected.id);
+  const riskPct = selected.mlRisk?.probabilityPct ?? 88;
+  const isNumeric = selected.kind !== "polarity";
 
-function renderProofStage(activeList, stageEl) {
-  if (activeList.length === 0) {
-    stageEl.innerHTML = `
-      <div class="empty-proof">
-        <h3>${state.queueView === "conflicts" ? "Zero cross-document contradictions" : "Every headline slide metric has a citation"}</h3>
-        <p>${state.queueView === "conflicts" ? "Your numeric metrics align cleanly across all loaded documents. Switch to Rehearse Q&A to practice speaking calmly or export your study notes." : "Every quantitative claim on your slides references a table, figure, or verified appendix."}</p>
-      </div>`;
-    return;
-  }
+  whyBox.className = `plain-why-box ${selected.isSynced ? "is-ok" : ""}`;
+  whyBox.innerHTML = selected.isSynced
+    ? `<strong>Fixed:</strong> Updated ${esc(shortMetricName(selected.metric))} on ${esc(selected.claimA.location)} from ${esc(selected.claimA.rawValue)} to match your verified report (${esc(selected.claimB.rawValue)}).`
+    : `<strong>What is wrong:</strong> On ${esc(selected.claimA.location)}, your slide says <strong>${esc(selected.claimA.rawValue)}</strong>, but your verified report (${esc(selected.claimB.location)}) says <strong>${esc(selected.claimB.rawValue)}</strong> (difference: ${esc(selected.deltaFormatted)}). Click <strong>Fix slide</strong> below to update it.`;
 
-  const total = activeList.length;
-  const idx = state.selectedQueueIdx;
-  const item = activeList[idx];
-
-  const pagerHtml = `
-    <div class="proof-pager">
-      <span>Item ${idx + 1} of ${total}</span>
-      <div class="pager-btns">
-        <button id="btn-proof-prev" class="btn btn-secondary btn-xs" type="button" ${idx === 0 ? "disabled" : ""}>Previous</button>
-        <button id="btn-proof-next" class="btn btn-secondary btn-xs" type="button" ${idx >= total - 1 ? "disabled" : ""}>Next</button>
-      </div>
-    </div>`;
-
-  if (state.queueView === "conflicts") {
-    if (!item.resolved) {
-      const c = item.conflict;
-      const slideQuote = highlightTermInSentence(c.claimA.sentence, c.claimA.rawValue, "hl-draft");
-      const refQuote = highlightTermInSentence(c.claimB.sentence, c.claimB.rawValue, "hl-verified");
-      const shortSlideLoc = `${c.claimA.unitLabel} ${c.claimA.page}`;
-
-      stageEl.innerHTML = `
-        <div class="proof-stage-body">
-          <div class="proof-head">
-            <div class="proof-title-group">
-              <span class="proof-kicker">Mismatch · ${escapeHtml(c.deltaFormatted)} apart</span>
-              <h3 class="proof-title">${escapeHtml(c.metric)}</h3>
-            </div>
-            <div class="proof-head-actions">
-              ${c.kind !== "polarity" ? `<button id="btn-proof-sync" class="btn btn-primary" type="button">Sync ${escapeHtml(shortSlideLoc)} to ${escapeHtml(c.claimB.rawValue)}</button>` : ""}
-              <button id="btn-proof-practice" class="btn btn-secondary" type="button">Practice Q&amp;A</button>
-            </div>
-          </div>
-
-          <div class="proof-sheets">
-            <div class="proof-sheet">
-              <div class="ps-meta">
-                <span class="ps-role">Your slide</span>
-                <span>${escapeHtml(c.claimA.location)}</span>
-              </div>
-              <div class="ps-val-row"><span class="ps-val">${escapeHtml(c.claimA.rawValue)}</span></div>
-              <p class="ps-quote">${slideQuote}</p>
-            </div>
-
-            <div class="proof-sheet is-verified">
-              <div class="ps-meta">
-                <span class="ps-role">Verified source</span>
-                <span>${escapeHtml(c.claimB.location)}</span>
-              </div>
-              <div class="ps-val-row"><span class="ps-val">${escapeHtml(c.claimB.rawValue)}</span></div>
-              <p class="ps-quote">${refQuote}</p>
-            </div>
-          </div>
-
-          <div class="proof-note">
-            ${escapeHtml(c.claimA.location)} lists <strong>${escapeHtml(c.claimA.rawValue)}</strong>, while ${escapeHtml(c.claimB.location)} records <strong>${escapeHtml(c.claimB.rawValue)}</strong>. ${c.kind === "polarity" ? "Align the statistical conclusion on your slide before presenting." : "Syncing updates the slide locally so both documents match before Q&amp;A."}
-          </div>
-        </div>
-        ${pagerHtml}`;
-
-      $("btn-proof-sync")?.addEventListener("click", () => {
-        const res = applyContradictionFix(state.documents, c);
-        if (!res.patch) return;
-        state.undoStack.push(state.documents);
-        state.appliedPatches.push(res.patch);
-        state.appliedPatchRecords.push({ conflict: c, patch: res.patch });
-        // Keep focus cleanly on next unresolved conflict (or synced item if none left)
-        state.selectedQueueIdx = 0;
-        runAuditAndRender(res.documents, state.scenarioTitle, state.isCustomUpload, true);
-        showToast(`Synced ${res.patch.beforeValue} -> ${res.patch.afterValue} · Readiness ${state.report.summary.readinessScore}/100`);
-      });
-
-      $("btn-proof-practice")?.addEventListener("click", () => {
-        stopRehearsal(false);
-        state.elapsedSec = 0;
-        const qIdx = state.questions.findIndex((q) => q.sourceConflictId === c.id);
-        if (qIdx >= 0) state.activeQuestionIdx = qIdx;
-        $("rehearsal-transcript").value = "";
-        $("coach-feedback").classList.add("hidden");
-        switchTab("rehearsal");
-        renderRehearsal();
-      });
-    } else {
-      const p = item.patch;
-      const syncedQuote = highlightTermInSentence(p.afterSnippet, p.afterValue, "hl-verified");
-      stageEl.innerHTML = `
-        <div class="proof-stage-body">
-          <div class="proof-head">
-            <div class="proof-title-group">
-              <span class="proof-kicker is-resolved">Synced locally · Matches verified source</span>
-              <h3 class="proof-title">${escapeHtml(p.metric)}</h3>
-            </div>
-            <div class="proof-head-actions">
-              <button id="btn-proof-undo" class="btn btn-secondary" type="button">Undo this fix</button>
-              <button id="btn-proof-export-jump" class="btn btn-primary" type="button">Export synced slides</button>
-            </div>
-          </div>
-
-          <div class="proof-sheets">
-            <div class="proof-sheet is-synced">
-              <div class="ps-meta">
-                <span class="ps-role">Updated slide</span>
-                <span>${escapeHtml(p.location)}</span>
-              </div>
-              <div class="ps-val-row">
-                <span class="ps-val is-struck">${escapeHtml(p.beforeValue)}</span>
-                <span class="ps-val is-ok">${escapeHtml(p.afterValue)}</span>
-              </div>
-              <p class="ps-quote">${syncedQuote}</p>
-            </div>
-
-            <div class="proof-sheet is-verified">
-              <div class="ps-meta">
-                <span class="ps-role">Verified source</span>
-                <span>${escapeHtml(p.sourceLocation)}</span>
-              </div>
-              <div class="ps-val-row"><span class="ps-val">${escapeHtml(p.afterValue)}</span></div>
-              <p class="ps-quote">Both documents now report <strong>${escapeHtml(p.afterValue)}</strong> cleanly with zero discrepancy.</p>
-            </div>
-          </div>
-
-          <div class="proof-note">
-            Applied locally in your browser. Download your complete synced slide text anytime from the Export tab.
-          </div>
-        </div>
-        ${pagerHtml}`;
-
-      $("btn-proof-undo")?.addEventListener("click", () => {
-        const targetIdx = item.patchIndex;
-        if (targetIdx < 0 || targetIdx >= state.appliedPatchRecords.length) return;
-        const removed = state.appliedPatchRecords[targetIdx];
-        const remainingRecords = state.appliedPatchRecords.filter((_, i) => i !== targetIdx);
-
-        // Replay remaining patches deterministically onto originalDocuments so exact-item Undo never drifts
-        let rebuiltDocs = state.originalDocuments;
-        const nextPatches = [];
-        const nextRecords = [];
-        const nextUndo = [];
-        for (const rec of remainingRecords) {
-          const res = applyContradictionFix(rebuiltDocs, rec.conflict);
-          if (res.patch) {
-            nextUndo.push(rebuiltDocs);
-            nextPatches.push(res.patch);
-            nextRecords.push({ conflict: rec.conflict, patch: res.patch });
-            rebuiltDocs = res.documents;
-          }
-        }
-        state.undoStack = nextUndo;
-        state.appliedPatches = nextPatches;
-        state.appliedPatchRecords = nextRecords;
-        state.selectedQueueIdx = 0;
-        runAuditAndRender(rebuiltDocs, state.scenarioTitle, state.isCustomUpload, true);
-        showToast(`Undid ${removed.patch.metric} fix (${removed.patch.afterValue} -> ${removed.patch.beforeValue})`);
-      });
-      $("btn-proof-export-jump")?.addEventListener("click", () => switchTab("export"));
-    }
-  } else {
-    // Uncited slide claim proof sheet
-    const u = item;
-    const quote = highlightTermInSentence(u.sentence, u.rawValue, "hl-draft");
-    stageEl.innerHTML = `
-      <div class="proof-stage-body">
-        <div class="proof-head">
-          <div class="proof-title-group">
-            <span class="proof-kicker">Citation check · ${escapeHtml(u.location)}</span>
-            <h3 class="proof-title">${escapeHtml(u.domainLabel)}</h3>
-          </div>
-          <div class="proof-head-actions">
-            <button id="btn-uncited-practice" class="btn btn-primary" type="button">Practice defending this figure</button>
-          </div>
-        </div>
-
-        <div class="proof-sheet">
-          <div class="ps-meta">
-            <span class="ps-role">Headline slide metric without explicit source</span>
-            <span>${escapeHtml(u.location)}</span>
-          </div>
-          <div class="ps-val-row"><span class="ps-val">${escapeHtml(u.rawValue)}</span></div>
-          <p class="ps-quote">${quote}</p>
-        </div>
-
-        <div class="proof-note">
-          Judges often ask where headline slide numbers come from. Add a compact source label like "(Table 4.3)" or "(Appendix B)" in the slide footer so reviewers can trace <strong>${escapeHtml(u.rawValue)}</strong> immediately.
-        </div>
-      </div>
-      ${pagerHtml}`;
-
-    $("btn-uncited-practice")?.addEventListener("click", () => {
-      stopRehearsal(false);
-      state.elapsedSec = 0;
-      const qIdx = state.questions.findIndex((q) => (q.expectedNumbers || []).includes(u.rawValue));
-      if (qIdx >= 0) state.activeQuestionIdx = qIdx;
-      $("rehearsal-transcript").value = "";
-      $("coach-feedback").classList.add("hidden");
-      switchTab("rehearsal");
-      renderRehearsal();
-    });
-  }
-
-  $("btn-proof-prev")?.addEventListener("click", () => {
-    if (state.selectedQueueIdx > 0) {
-      state.selectedQueueIdx -= 1;
-      renderEditorialWorkbench();
-    }
-  });
-  $("btn-proof-next")?.addEventListener("click", () => {
-    if (state.selectedQueueIdx < total - 1) {
-      state.selectedQueueIdx += 1;
-      renderEditorialWorkbench();
-    }
-  });
-}
-
-function formatSec(sec) {
-  const m = String(Math.floor(sec / 60)).padStart(2, "0");
-  const s = String(sec % 60).padStart(2, "0");
-  return `${m}:${s}`;
-}
-
-function renderRehearsal() {
-  const picker = $("question-picker");
-  picker.innerHTML = state.questions
-    .map(
-      (q, idx) => `
-    <button class="q-item ${idx === state.activeQuestionIdx ? "active" : ""}" data-qidx="${idx}" type="button">
-      <span class="qi-cat">${escapeHtml(q.category)} · ${escapeHtml(q.difficulty)}</span>
-      <span class="qi-txt">${escapeHtml(q.prompt.slice(0, 92))}${q.prompt.length > 92 ? "..." : ""}</span>
-    </button>`
-    )
+  const factorsHtml = (selected.mlRisk?.contributions || [])
+    .map((c) => `<div class="l2-row"><span>${esc(c.label)}</span><strong>${c.contribution >= 0 ? "+" : ""}${c.contribution.toFixed(2)}</strong></div>`)
     .join("");
 
-  picker.querySelectorAll(".q-item").forEach((b) => {
-    b.addEventListener("click", () => {
-      stopRehearsal(false);
-      state.activeQuestionIdx = Number(b.dataset.qidx);
-      $("rehearsal-transcript").value = "";
-      $("coach-feedback").classList.add("hidden");
-      renderRehearsal();
+  sheets.innerHTML = `
+    <div class="sheets-grid">
+      <article class="doc-sheet is-slide ${selected.isSynced ? "is-synced" : ""}">
+        <div class="ds-top">
+          <span class="ds-kind">${selected.isSynced ? "YOUR SLIDE (FIXED)" : "YOUR SLIDE SAYS (OUTDATED)"}</span>
+          <span class="ds-loc">${esc(selected.claimA.location)}</span>
+        </div>
+        <div>
+          <div class="ds-figure-stage">
+            <div class="ds-fig-row">
+              ${selected.isSynced
+                ? `<span class="ds-big is-struck">${esc(selected.claimA.rawValue)}</span><span class="ds-big is-ok">${esc(selected.claimB.rawValue)}</span>`
+                : `<span class="ds-big">${esc(selected.claimA.rawValue)}</span>`}
+            </div>
+            ${selected.isSynced
+              ? `<span class="ds-stamp is-ok">MATCHES YOUR REPORT</span>`
+              : `<span class="ds-stamp">OFF BY ${esc(selected.deltaFormatted.toUpperCase())}</span>`}
+          </div>
+          <p class="ds-excerpt">${highlightToken(selected.claimA.sentence, selected.claimA.rawValue, selected.isSynced ? "mark-green" : "mark-red")}</p>
+        </div>
+        <div class="mono-meta">${esc(shortMetricName(selected.metric))}</div>
+      </article>
+
+      <article class="doc-sheet is-manuscript">
+        <div class="ds-top">
+          <span class="ds-kind">YOUR VERIFIED REPORT SAYS</span>
+          <span class="ds-loc">${esc(selected.claimB.location)}</span>
+        </div>
+        <div>
+          <div class="ds-figure-stage">
+            <div class="ds-fig-row">
+              <span class="ds-big is-ok">${esc(selected.claimB.rawValue)}</span>
+            </div>
+            <span class="ds-stamp is-ok">TRUSTED SOURCE</span>
+          </div>
+          <p class="ds-excerpt">${highlightToken(selected.claimB.sentence, selected.claimB.rawValue, "mark-green")}</p>
+        </div>
+        <div class="mono-meta">Verified excerpt from your primary document</div>
+      </article>
+    </div>
+
+    <div class="sheet-action-bar">
+      <div class="sab-left">
+        ${isNumeric && !selected.isSynced
+          ? `<button id="btn-sync-one" type="button" class="btn-espresso">Fix slide to ${esc(selected.claimB.rawValue)}</button>`
+          : selected.isSynced
+            ? `<button id="btn-undo-one" type="button" class="btn-outline">Undo this fix</button>`
+            : ""}
+        <button id="btn-practice-this" type="button" class="btn-outline">Practice answering this</button>
+        <span class="sab-risk ${selected.isSynced ? "is-ok" : ""}">${selected.isSynced ? "Fixed & verified" : `Examiner question likelihood: ${riskPct}%`}</span>
+      </div>
+      <div class="sab-left">
+        <button id="btn-prev-issue" type="button" class="btn-outline" ${idx <= 0 ? "disabled" : ""}>Previous</button>
+        <span class="mono-meta">Mistake ${idx + 1} of ${items.length}</span>
+        <button id="btn-next-issue" type="button" class="btn-outline" ${idx >= items.length - 1 ? "disabled" : ""}>Next</button>
+      </div>
+    </div>
+
+    ${factorsHtml ? `
+    <details class="l2-weights-det">
+      <summary><span>Why did our Local AI mark this high priority (${riskPct}%)?</span><span class="mono-kicker">See AI breakdown &#9662;</span></summary>
+      <div class="l2-factors">${factorsHtml}</div>
+    </details>` : ""}`;
+
+  $("#btn-sync-one")?.addEventListener("click", () => syncSingleIssue(selected));
+  $("#btn-undo-one")?.addEventListener("click", () => undoSinglePatch(selected.id));
+  $("#btn-practice-this")?.addEventListener("click", () => {
+    const qMatch = state.questions.find((q) => q.sourceConflictId === selected.id);
+    if (qMatch) state.activeQuestionId = qMatch.id;
+    renderRehearsalView();
+    $("#desk-rehearse")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  $("#btn-prev-issue")?.addEventListener("click", () => { if (idx > 0) { state.selectedId = items[idx - 1].id; renderProofView(); } });
+  $("#btn-next-issue")?.addEventListener("click", () => { if (idx < items.length - 1) { state.selectedId = items[idx + 1].id; renderProofView(); } });
+}
+
+function renderAiStudio() {
+  const brief = buildDefenseBrief(state.audit, state.workingDocs, state.appliedPatches);
+  $("#brief-title").textContent = brief.verdictTitle;
+  $("#brief-body").textContent = brief.verdictBody;
+
+  const list = $("#brief-checklist");
+  list.innerHTML = brief.checklist.map((item) => `
+    <label class="cp-check-item">
+      <input type="checkbox">
+      <span>${esc(item)}</span>
+    </label>`).join("");
+  list.querySelectorAll("input").forEach((cb) => {
+    cb.addEventListener("change", () => cb.closest(".cp-check-item")?.classList.toggle("is-checked", cb.checked));
+  });
+
+  const starters = buildDefensePrompts(state.audit);
+  const st = $("#qa-starters");
+  st.innerHTML = starters.map((s) => `<button type="button" class="qa-starter-btn">${esc(s)}</button>`).join("");
+  st.querySelectorAll(".qa-starter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("#qa-input").value = btn.textContent;
+      runDefenseAiQuery(btn.textContent);
     });
   });
 
-  const q = state.questions[state.activeQuestionIdx] || state.questions[0];
-  if (!q) return;
-  $("active-q-cat").textContent = `${q.category} · ${q.difficulty}`;
-  $("active-q-timer").textContent = `${formatSec(state.elapsedSec)} / ${formatSec(q.targetSeconds)}`;
-  $("active-q-prompt").textContent = `"${q.prompt}"`;
-  $("active-q-guidance").textContent = q.modelGuidance;
+  renderChatThread();
 }
 
-function buildAnnotatedTranscriptHtml(rawText, expectedNumbers = []) {
-  let html = escapeHtml(rawText);
-  for (const num of expectedNumbers) {
-    if (!num) continue;
-    const smartRe = buildExpectedNumberRegex(num);
-    if (smartRe) {
-      html = html.replace(smartRe, (m) => `<mark class="cite-mark">${m}</mark>`);
-    } else {
-      const escNum = escapeHtml(num).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      html = html.replace(new RegExp(escNum, "gi"), (m) => `<mark class="cite-mark">${m}</mark>`);
-    }
-  }
-  html = html.replace(
-    /\b(um+|uh+|er+|ah+|hmm+|eee+|em+|anu|like|basically|actually|literally|honestly|sort of|kind of|you know|i mean|kayak|gitu|maksudnya|sebenernya|sebenarnya)\b/gi,
-    (m) => `<mark class="filler-mark">${m}</mark>`
-  );
-  return html;
-}
-
-function scoreDelivery(forcedDuration = null) {
-  const q = state.questions[state.activeQuestionIdx];
-  const txt = $("rehearsal-transcript").value.trim();
-  if (!txt) {
-    showToast("Type or speak an answer first");
+function renderChatThread() {
+  const thread = $("#qa-thread");
+  if (!state.chatHistory.length) {
+    thread.innerHTML = "";
     return;
   }
-  const estimatedDur = Math.max(8, Math.round(txt.split(/\s+/).length / 2.3));
-  const dur = forcedDuration ?? (state.elapsedSec >= 6 ? state.elapsedSec : estimatedDur);
-  const res = evaluateRehearsalResponse(txt, dur, q);
-  const clampedWpm = Math.max(70, Math.min(210, res.wpm));
-  const pinPct = Math.round(((clampedWpm - 70) / 140) * 100);
-  const annotatedHtml = buildAnnotatedTranscriptHtml(txt, q?.expectedNumbers || []);
+  thread.innerHTML = state.chatHistory.slice(-4).map((turn) => `
+    <div class="qa-bubble-user">${esc(turn.q)}</div>
+    <div class="qa-bubble-ai">
+      <div class="qa-ans-meta ${turn.res.guardrailTriggered ? "is-guard" : ""}">${esc(turn.res.confidence)}</div>
+      <p class="qa-ans-text">${esc(turn.res.answer)}</p>
+      ${turn.res.citations.length ? `<div class="qa-ans-cites">Checked from: ${esc(turn.res.citations.join(" · "))}</div>` : ""}
+    </div>`).join("");
+  thread.scrollTop = thread.scrollHeight;
+}
 
-  const box = $("coach-feedback");
+function runDefenseAiQuery(qText) {
+  const clean = String(qText || "").trim();
+  if (!clean) return;
+  const res = askLocalDefenseCoach(clean, state.audit, state.workingDocs);
+  state.chatHistory.push({ q: clean, res });
+  $("#qa-input").value = "";
+  renderChatThread();
+}
+
+function syncSingleIssue(item) {
+  const res = applyContradictionFix(state.workingDocs, item);
+  if (!res.patch) { showToast("Could not locate exact figure to fix."); return; }
+  const patchUid = `synced-${++patchSeq}`;
+  state.workingDocs = res.documents;
+  state.appliedPatches.push({
+    ...res.patch,
+    patchUid,
+    conflictId: item.id,
+    deltaFormatted: item.deltaFormatted,
+    sourceDocName: item.claimB.docName,
+    sourcePage: item.claimB.page,
+    sourceSnippet: item.claimB.sentence,
+    mlRisk: item.mlRisk
+  });
+  state.selectedId = patchUid;
+  showToast(`Fixed ${shortMetricName(item.metric)} to ${item.claimB.rawValue}`);
+  runAuditAndRender();
+}
+
+function undoSinglePatch(patchUid) {
+  const keep = state.appliedPatches.filter((p) => p.patchUid !== patchUid);
+  state.workingDocs = structuredClone(state.originalDocs);
+  state.appliedPatches = [];
+  for (const p of keep) {
+    const r = applyContradictionFix(state.workingDocs, {
+      id: p.conflictId,
+      kind: "numeric",
+      metric: p.metric,
+      claimA: { docName: p.docName, page: p.page, location: p.location, rawValue: p.beforeValue, sentence: p.beforeSnippet },
+      claimB: { docName: p.sourceDocName, page: p.sourcePage, location: p.sourceLocation, rawValue: p.afterValue, sentence: p.sourceSnippet }
+    });
+    if (r.patch) { state.workingDocs = r.documents; state.appliedPatches.push(p); }
+  }
+  state.selectedId = null;
+  showToast("Undid slide fix");
+  runAuditAndRender();
+}
+
+function syncAllRemaining() {
+  const openNumeric = (state.audit?.contradictions || []).filter((c) => c.kind !== "polarity");
+  let n = 0;
+  for (const c of openNumeric) {
+    const r = applyContradictionFix(state.workingDocs, c);
+    if (r.patch) {
+      state.workingDocs = r.documents;
+      state.appliedPatches.push({
+        ...r.patch,
+        patchUid: `synced-${++patchSeq}`,
+        conflictId: c.id,
+        deltaFormatted: c.deltaFormatted,
+        sourceDocName: c.claimB.docName,
+        sourcePage: c.claimB.page,
+        sourceSnippet: c.claimB.sentence,
+        mlRisk: c.mlRisk
+      });
+      n++;
+    }
+  }
+  if (n > 0) showToast(`Fixed all ${n} slide mistake${n === 1 ? "" : "s"}!`);
+  runAuditAndRender();
+}
+
+function renderRehearsalView() {
+  const picker = $("#question-picker");
+  const qs = state.questions;
+  const active = qs.find((q) => q.id === state.activeQuestionId) || qs[0];
+  if (!active) return;
+
+  picker.innerHTML = qs.map((q, i) => `
+    <button type="button" class="rt-q-btn ${q.id === active.id ? "is-active" : ""}" data-qid="${esc(q.id)}" role="tab" aria-selected="${q.id === active.id}">
+      Question ${i + 1} · ${esc(q.category)}
+    </button>`).join("");
+
+  picker.querySelectorAll("[data-qid]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.activeQuestionId = btn.dataset.qid;
+      $("#coach-feedback")?.classList.add("hidden");
+      renderRehearsalView();
+    });
+  });
+
+  $("#active-q-cat").textContent = `${active.category} · ${active.difficulty}`;
+  $("#active-q-timer").textContent = `00:00 / 00:${String(active.targetSeconds).padStart(2, "0")}`;
+  $("#active-q-prompt").textContent = `"${active.prompt}"`;
+  $("#active-q-guidance").textContent = active.modelGuidance;
+}
+
+function scoreActiveAnswer(elapsedOverride = null) {
+  const active = state.questions.find((q) => q.id === state.activeQuestionId) || state.questions[0];
+  const txt = ($("#rehearsal-transcript")?.value || "").trim();
+  if (!txt) { showToast("Speak or type your answer first, or click Try a calm example answer."); return; }
+  const words = txt.split(/\s+/).length;
+  const durationSec = elapsedOverride || Math.max(6, Math.round((words / 138) * 60));
+  const res = evaluateRehearsalResponse(txt, durationSec, active);
+  state.hasPracticed = true;
+  renderJourneyBar();
+  const box = $("#coach-feedback");
   box.classList.remove("hidden");
   box.innerHTML = `
-    <div class="cf-kpis">
-      <div><div class="cf-v ${res.totalScore >= 80 ? "good" : "warn"}">${res.totalScore}/100</div><div class="cf-l">Composure &amp; accuracy</div></div>
-      <div><div class="cf-v">${res.wpm} WPM</div><div class="cf-l">${escapeHtml(res.paceLabel)}</div></div>
-      <div><div class="cf-v ${res.fillerCount <= 1 ? "good" : "warn"}">${res.fillerCount}</div><div class="cf-l">Filler words</div></div>
-      <div><div class="cf-v ${res.citedVerifiedFigure && res.acknowledgedHonesty ? "good" : "warn"}">${res.citedVerifiedFigure && res.acknowledgedHonesty ? "Verified" : "Needs fix"}</div><div class="cf-l">Evidence &amp; honesty</div></div>
-    </div>
-    <div class="pace-meter" aria-label="Speaking pace gauge">
-      <div class="pace-labels"><span>Slow (70)</span><span class="pace-ideal-lbl">Ideal defense zone (115-160 WPM)</span><span>Fast (210+)</span></div>
-      <div class="pace-track">
-        <div class="pace-zone"></div>
-        <div class="pace-pin" id="pace-pin-live" style="left:0%;" title="${res.wpm} WPM"></div>
+    <div class="cf-top">
+      <div>
+        <span class="mono-kicker is-coral">YOUR Q&amp;A DELIVERY SCORE</span>
+        <div class="cf-score ${res.totalScore < 80 ? "is-mid" : ""}">${res.totalScore} / 100</div>
       </div>
+      <span class="mono-meta is-light">${res.wordCount} words · ${res.wpm} words/min · ${res.durationSec}s</span>
     </div>
-    <div class="annotated-wrap">
-      <div class="annotated-head">Transcript analysis <span class="legend-cite">Verified figure</span> <span class="legend-filler">Filler word</span></div>
-      <p class="annotated-text">${annotatedHtml}</p>
+    <div class="cf-pillars">
+      <div class="cf-cell"><strong>${res.wpm} WPM</strong><small>${esc(res.paceLabel)}</small></div>
+      <div class="cf-cell"><strong>${res.fillerCount} fillers</strong><small>${res.fillerHits.length ? esc(res.fillerHits.slice(0, 3).join(", ")) : "No um/uh fillers"}</small></div>
+      <div class="cf-cell"><strong>${res.citedVerifiedFigure ? "Cited" : "Missing"}</strong><small>Correct number</small></div>
+      <div class="cf-cell"><strong>${res.acknowledgedHonesty ? "Calm & honest" : "Be more direct"}</strong><small>Honest tone</small></div>
     </div>
-    <ul class="cf-tips">${res.tips.map((t) => `<li>${escapeHtml(t)}</li>`).join("")}</ul>
-  `;
-  requestAnimationFrame(() => {
-    const pin = $("pace-pin-live");
-    if (pin) pin.style.left = `${pinPct}%`;
-  });
+    <ul class="cf-tips">${res.tips.map((t) => `<li>&rarr; ${esc(t)}</li>`).join("")}</ul>`;
 }
 
-function setVoiceBarState(label, isTimerOnly = false) {
-  const bar = $("voice-meter-bar");
-  const lbl = $("vm-rec-label");
-  if (!bar) return;
-  bar.classList.remove("hidden");
-  bar.classList.toggle("is-timer-only", isTimerOnly);
-  if (lbl) lbl.textContent = label;
-}
-
-function stopVoiceVisualizer() {
-  if (state.audioRaf) { cancelAnimationFrame(state.audioRaf); state.audioRaf = null; }
-  if (state.audioStream) {
-    state.audioStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
-    state.audioStream = null;
-  }
-  if (state.audioCtx) { try { state.audioCtx.close(); } catch (_) {} state.audioCtx = null; }
-  const bar = $("voice-meter-bar");
-  if (bar) {
-    bar.classList.add("hidden");
-    bar.classList.remove("is-timer-only");
-    bar.querySelectorAll("i").forEach((b) => { b.style.transform = "scaleY(0.5)"; });
-  }
-}
-
-async function startVoiceVisualizer(sessionId) {
-  const bar = $("voice-meter-bar");
-  const barsWrap = $("voice-bars");
-  if (!bar || !barsWrap) return;
-  const bars = Array.from(barsWrap.querySelectorAll("i"));
-
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (navigator.mediaDevices?.getUserMedia && AudioCtx) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
-      });
-      // Guard against fast stop/tab-switch race while mic permission prompt was pending
-      if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) {
-        stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
-        return;
-      }
-      state.audioStream = stream;
-      const ctx = new AudioCtx();
-      if (ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
-      if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) {
-        try { ctx.close(); } catch (_) {}
-        stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
-        state.audioStream = null;
-        return;
-      }
-      state.audioCtx = ctx;
-      const src = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 64;
-      src.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        if (!state.isRehearsing || !state.audioCtx || sessionId !== state.rehearsalSessionId) return;
-        analyser.getByteFrequencyData(data);
-        for (let i = 0; i < bars.length; i++) {
-          const level = (data[i + 1] || 0) / 255;
-          bars[i].style.transform = `scaleY(${(0.5 + level * 2.5).toFixed(2)})`;
-        }
-        state.audioRaf = requestAnimationFrame(tick);
-      };
-      state.audioRaf = requestAnimationFrame(tick);
-      return;
-    } catch (_) {
-      // Fall through cleanly without interrupting SpeechRecognition or timer
-    }
-  }
-
-  let phase = 0;
-  const fallbackTick = () => {
-    if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) return;
-    if (state.speechActive) {
-      phase += 0.14;
-      for (let i = 0; i < bars.length; i++) {
-        const s = 0.6 + 0.5 * Math.abs(Math.sin(phase + i * 0.45));
-        bars[i].style.transform = `scaleY(${s.toFixed(2)})`;
-      }
-    } else {
-      for (let i = 0; i < bars.length; i++) bars[i].style.transform = "scaleY(0.45)";
-    }
-    state.audioRaf = requestAnimationFrame(fallbackTick);
-  };
-  state.audioRaf = requestAnimationFrame(fallbackTick);
-}
-
-function startRehearsal() {
-  stopRehearsal(false);
-  state.rehearsalSessionId += 1;
-  const sessionId = state.rehearsalSessionId;
-  state.isRehearsing = true;
-  state.speechActive = false;
-  state.speechRestarts = 0;
-  state.elapsedSec = 0;
-
-  const q = state.questions[state.activeQuestionIdx];
-  const targetSec = q?.targetSeconds || 45;
-  $("active-q-timer").textContent = `00:00 / ${formatSec(targetSec)}`;
-  $("coach-feedback").classList.add("hidden");
-  $("btn-mic").disabled = true;
-  $("btn-stop-mic").disabled = false;
-
-  state.timerInterval = setInterval(() => {
-    if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) return;
-    state.elapsedSec += 1;
-    $("active-q-timer").textContent = `${formatSec(state.elapsedSec)} / ${formatSec(targetSec)}`;
-  }, 1000);
-
-  const langLabel = state.speechLang === "id-ID" ? "ID" : "EN";
-  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-  if (!SpeechRec) {
-    setVoiceBarState("Timer active · Live dictation requires Chrome or Edge (type answer below)", true);
-    showToast("Timer started · Type your answer below (dictation needs Chrome/Edge)");
-    $("rehearsal-transcript")?.focus();
+function startVoiceRehearsal() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    showToast("Live mic dictation works in Chrome or Edge. You can type your answer and click Check my answer.");
     return;
   }
+  if (state.isRecording) return;
+  const rec = new SR();
+  rec.lang = state.speechLang;
+  rec.continuous = true;
+  rec.interimResults = true;
+  let finalText = "";
+  state.recognition = rec;
+  state.isRecording = true;
+  state.recordStartTs = Date.now();
+  $("#btn-mic").disabled = true;
+  $("#btn-stop-mic").disabled = false;
+  $("#voice-meter-bar").classList.remove("hidden");
+  $("#vm-rec-label").textContent = `Listening privately (${state.speechLang === "id-ID" ? "Bahasa ID" : "English"})`;
 
-  setVoiceBarState(`Listening (${langLabel}) · Speak clearly, then tap Stop & score`, false);
+  const active = state.questions.find((q) => q.id === state.activeQuestionId) || state.questions[0];
+  clearInterval(state.timerInterval);
+  state.timerInterval = setInterval(() => {
+    const sec = Math.floor((Date.now() - state.recordStartTs) / 1000);
+    $("#active-q-timer").textContent = `00:${String(sec).padStart(2, "0")} / 00:${String(active?.targetSeconds || 45).padStart(2, "0")}`;
+  }, 300);
 
-  let prefixTxt = ($("rehearsal-transcript")?.value || "").trim();
-  let fatalSpeechErr = false;
-
-  const launchRecognition = () => {
-    if (!state.isRehearsing || sessionId !== state.rehearsalSessionId || fatalSpeechErr) return;
-    const rec = new SpeechRec();
-    rec.lang = state.speechLang;
-    rec.continuous = true;
-    rec.interimResults = true;
-    let finalSegment = "";
-
-    rec.onstart = () => {
-      if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) {
-        try { rec.stop(); } catch (_) {}
-        return;
-      }
-      state.speechActive = true;
-      setVoiceBarState(`Listening (${langLabel}) · Speak clearly, then tap Stop & score`, false);
-    };
-
-    rec.onresult = (ev) => {
-      if (!state.isRehearsing || sessionId !== state.rehearsalSessionId) return;
-      let interim = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i++) {
-        const piece = ev.results[i][0]?.transcript || "";
-        if (ev.results[i].isFinal) finalSegment += piece + " ";
-        else interim += piece;
-      }
-      const combined = [prefixTxt, (finalSegment + interim).trim()].filter(Boolean).join(" ").trim();
-      const box = $("rehearsal-transcript");
-      if (box) box.value = combined;
-    };
-
-    rec.onerror = (ev) => {
-      if (sessionId !== state.rehearsalSessionId) return;
-      const code = ev?.error || "";
-      if (code === "no-speech" || code === "aborted") return;
-      fatalSpeechErr = true;
-      state.speechActive = false;
-      if (code === "not-allowed" || code === "service-not-allowed") {
-        setVoiceBarState("Microphone blocked · Timer still running (type answer below)", true);
-        showToast("Microphone permission denied · Type your answer below instead");
-      } else if (code === "audio-capture") {
-        setVoiceBarState("No microphone detected · Timer still running (type answer below)", true);
-        showToast("No microphone detected · Type your answer below instead");
-      } else if (code === "network") {
-        setVoiceBarState("Browser speech service offline · Timer running (type answer below)", true);
-        showToast("Speech dictation needs online browser STT · Timer active, type below");
-      } else {
-        setVoiceBarState(`Voice dictation unavailable (${code}) · Timer active, type below`, true);
-        showToast("Voice dictation paused · You can type your answer below");
-      }
-    };
-
-    rec.onend = () => {
-      if (sessionId !== state.rehearsalSessionId) return;
-      if (state.isRehearsing && !fatalSpeechErr && state.speechRestarts < 5) {
-        prefixTxt = ($("rehearsal-transcript")?.value || "").trim();
-        state.speechRestarts += 1;
-        setTimeout(launchRecognition, 180);
-      } else if (state.isRehearsing && !fatalSpeechErr) {
-        state.speechActive = false;
-        setVoiceBarState("Timer still running · Tap Stop & score when finished", true);
-      }
-    };
-
-    try {
-      state.recognition = rec;
-      rec.start();
-    } catch (_) {
-      fatalSpeechErr = true;
-      state.speechActive = false;
-      setVoiceBarState("Timer active · Could not start voice dictation (type answer below)", true);
-      showToast("Timer started · Type your answer below");
+  rec.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) finalText += e.results[i][0].transcript + " ";
+      else interim += e.results[i][0].transcript;
     }
+    $("#rehearsal-transcript").value = (finalText + interim).trim();
   };
-
-  launchRecognition();
-  startVoiceVisualizer(sessionId);
+  rec.onerror = () => stopVoiceRehearsal(false);
+  rec.onend = () => { if (state.isRecording) stopVoiceRehearsal(true); };
+  rec.start();
 }
 
-function stopRehearsal(shouldScore = true) {
-  state.rehearsalSessionId += 1;
-  state.isRehearsing = false;
-  state.speechActive = false;
-  if (state.timerInterval) { clearInterval(state.timerInterval); state.timerInterval = null; }
-  if (state.recognition) {
-    const oldRec = state.recognition;
-    state.recognition = null;
-    oldRec.onresult = null;
-    oldRec.onerror = null;
-    oldRec.onend = null;
-    oldRec.onstart = null;
-    try { oldRec.stop(); } catch (_) {}
-  }
-  stopVoiceVisualizer();
-  const micBtn = $("btn-mic");
-  const stopBtn = $("btn-stop-mic");
-  if (micBtn) micBtn.disabled = false;
-  if (stopBtn) stopBtn.disabled = true;
-
-  if (shouldScore) {
-    const val = $("rehearsal-transcript")?.value.trim();
-    if (val) {
-      scoreDelivery(Math.max(5, state.elapsedSec));
-    } else {
-      showToast("No speech captured yet · Type an answer or tap Insert sample calm answer");
-      $("rehearsal-transcript")?.focus();
-    }
-  }
+function stopVoiceRehearsal(shouldScore = true) {
+  state.isRecording = false;
+  clearInterval(state.timerInterval);
+  try { state.recognition?.stop(); } catch {}
+  $("#btn-mic").disabled = false;
+  $("#btn-stop-mic").disabled = true;
+  $("#voice-meter-bar").classList.add("hidden");
+  const elapsed = Math.max(2, Math.round((Date.now() - state.recordStartTs) / 1000));
+  if (shouldScore && ($("#rehearsal-transcript")?.value || "").trim()) scoreActiveAnswer(elapsed);
 }
 
-function renderExportPreviews() {
-  const md = buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`, state.appliedPatches);
-  const csv = buildAnkiCsv(state.report, state.questions, state.appliedPatches);
-  $("preview-md").textContent = md;
-  $("preview-csv").textContent = csv;
-  const patchBtn = $("btn-dl-patch");
-  if (patchBtn) {
-    patchBtn.textContent = state.appliedPatches.length > 0
-      ? `Synced slides (.md) · ${state.appliedPatches.length}`
-      : "Synced slides (.md)";
-  }
+function setFolioTab(tab) {
+  state.activeFolioTab = tab;
+  $("#folio-ml").classList.toggle("hidden", tab !== "ml");
+  $("#folio-export").classList.toggle("hidden", tab !== "export");
+  $$(".folio-tab").forEach((b) => {
+    const on = b.dataset.folioTab === tab;
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  if (tab === "ml") renderMlProof();
+  if (tab === "export") renderExportSheet();
 }
 
-function triggerDownload(filename, content, mime) {
+function renderMlProof() {
+  if (!state.evaluation) state.evaluation = runAcademicEvaluation();
+  const ev = state.evaluation;
+  const ours = ev.results[2];
+
+  $("#eval-kpis").innerHTML = `
+    <div class="mk-card"><div class="mk-num is-accent">${ours.f1}%</div><div class="mk-lbl">Held-out F1 (+${ev.f1GainOverA} pp vs. naive)</div></div>
+    <div class="mk-card"><div class="mk-num is-ok">${ours.fpr}%</div><div class="mk-lbl">False positive rate (-${ev.fprDropVsB} pp vs. regex)</div></div>
+    <div class="mk-card"><div class="mk-num">${ours.brier}</div><div class="mk-lbl">Brier calibration (lower is better)</div></div>
+    <div class="mk-card"><div class="mk-num">${ev.trainMs} ms</div><div class="mk-lbl">Live browser L2 training time</div></div>`;
+
+  $("#eval-bars").innerHTML = ev.results.map((r, i) => `
+    <div>
+      <div class="eb-top"><span>${esc(r.shortName)}</span><strong>F1 ${r.f1}% · FPR ${r.fpr}%</strong></div>
+      <div class="eb-track"><div class="eb-fill ${i === 2 ? "is-ours" : ""}" data-pct="${r.f1}"></div></div>
+    </div>`).join("");
+
+  $("#eval-table-body").innerHTML = ev.results.map((r, i) => `
+    <tr class="${i === 2 ? "is-ours" : ""}">
+      <td>${esc(r.shortName)}</td><td>${r.precision}%</td><td>${r.recall}%</td><td>${r.f1}%</td><td>${r.fpr}%</td><td>${r.brier}</td>
+    </tr>`).join("");
+
+  $("#eval-cm").innerHTML = `
+    <div class="cm-cell"><strong>${ours.tp}</strong><span>True Pos</span></div>
+    <div class="cm-cell"><strong>${ours.fp}</strong><span>False Pos</span></div>
+    <div class="cm-cell"><strong>${ours.tn}</strong><span>True Neg</span></div>
+    <div class="cm-cell"><strong>${ours.fn}</strong><span>False Neg</span></div>`;
+
+  const wItems = ev.model.featureNames.map((fn, idx) => ({ label: fn.label, weight: ev.model.weights[idx] }));
+  const maxW = Math.max(...wItems.map((w) => Math.abs(w.weight)), 1);
+  $("#eval-weights").innerHTML = wItems.map((w) => {
+    const pct = Math.max(8, Math.round((Math.abs(w.weight) / maxW) * 100));
+    return `<div class="ew-row"><span>${esc(w.label)}</span><div class="ew-track"><div class="ew-fill" data-pct="${pct}"></div></div><span class="ew-val">${w.weight >= 0 ? "+" : ""}${w.weight.toFixed(2)}</span></div>`;
+  }).join("");
+
+  requestAnimationFrame(() => {
+    $$("#folio-ml [data-pct]").forEach((el) => { el.style.width = `${el.dataset.pct}%`; });
+  });
+
+  const e = ours.errors[0];
+  $("#eval-error-line").innerHTML = e
+    ? `<strong>Honest limitation [${esc(e.id)}]</strong>Completely unrelated wording ("carrying outlay" vs. "procurement assessment", prob=${e.prob}) and scanned image-only PDFs without OCR text still require a quick manual look.`
+    : `<strong>Honest limitation</strong>Scanned image-only PDFs without selectable text require manual verification.`;
+}
+
+function getExportText(tab) {
+  if (!state.audit) return "";
+  if (tab === "anki") return buildAnkiCsv(state.audit, state.questions, state.appliedPatches);
+  if (tab === "synced") return buildSyncedPatchMarkdown(state.workingDocs, state.appliedPatches, `${state.title} · Fixed Slides`);
+  return buildRevisionChecklistMarkdown(state.audit, state.questions, `${state.title} · Pre-Defense Checklist`, state.appliedPatches);
+}
+
+function renderExportSheet() {
+  $$(".es-tab").forEach((t) => t.classList.toggle("is-active", t.dataset.exportTab === state.activeExportTab));
+  $("#export-preview").textContent = getExportText(state.activeExportTab);
+}
+
+function downloadText(filename, content, mime) {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(`Downloaded ${filename}`);
 }
 
-function switchTab(tabName) {
-  if (tabName !== "rehearsal" && state.isRehearsing) {
-    stopRehearsal(false);
-  }
-  document.querySelectorAll(".tab").forEach((t) => {
-    const active = t.dataset.tab === tabName;
-    t.classList.toggle("active", active);
-    t.setAttribute("aria-selected", String(active));
-  });
-  document.querySelectorAll(".panel").forEach((p) => {
-    p.classList.toggle("active", p.id === `panel-${tabName}`);
-  });
-  requestAnimationFrame(updateTabIndicator);
-}
-
-// Self-healing PDF.js loader with automatic CDN failover & retry-on-error
-let pdfjsPromise = null;
-const PDFJS_SOURCES = [
-  { lib: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.min.mjs", worker: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.8.69/pdf.worker.min.mjs" },
-  { lib: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.min.mjs", worker: "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.8.69/build/pdf.worker.min.mjs" }
-];
-
+let pdfjsReady = null;
 async function ensurePdfJs() {
-  if (!pdfjsPromise) {
-    pdfjsPromise = (async () => {
-      let lastErr = null;
-      for (const src of PDFJS_SOURCES) {
-        try {
-          const lib = await import(src.lib);
-          lib.GlobalWorkerOptions.workerSrc = src.worker;
-          return lib;
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-      pdfjsPromise = null;
-      throw lastErr || new Error("PDF parser could not load while offline. Try .pptx, .docx, .md, or .txt.");
-    })();
-  }
-  return pdfjsPromise;
+  if (pdfjsReady) return pdfjsReady;
+  pdfjsReady = (async () => {
+    const mod = await import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs");
+    mod.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs";
+    return mod;
+  })();
+  return pdfjsReady;
 }
 
-async function readZipEntryBounded(zipFile, runningBytes) {
-  const est = zipFile?._data?.uncompressedSize;
-  if (Number.isFinite(est) && runningBytes.total + est > SECURITY_LIMITS.MAX_DECOMPRESSED_BYTES) {
-    throw new Error("Archive exceeds safe 35 MB uncompressed size limit (ZIP-bomb protection).");
-  }
-  const text = await zipFile.async("string");
-  runningBytes.total += text.length;
-  if (runningBytes.total > SECURITY_LIMITS.MAX_DECOMPRESSED_BYTES) {
-    throw new Error("Archive exceeds safe 35 MB uncompressed size limit (ZIP-bomb protection).");
-  }
-  return text;
-}
-
-async function parseUploadedFile(file) {
-  const name = String(file?.name || "untitled").replace(/[\r\n\t\0]/g, "").slice(0, 140);
-  const low = name.toLowerCase();
-  const extMatch = low.match(/\.(pptx|pdf|docx|txt|md)$/);
-  if (!extMatch) {
-    throw new Error(`Unsupported file type: ${name}. Supported formats: .pptx, .pdf, .docx, .md, .txt.`);
-  }
-  const ext = `.${extMatch[1]}`;
-  if (file.size > SECURITY_LIMITS.MAX_FILE_BYTES) {
-    throw new Error(`${name} exceeds the safe 20 MB per-file local processing limit.`);
-  }
-
+async function parseLocalStudentFile(file, roleOverride = null) {
+  if (file.size > SECURITY_LIMITS.MAX_FILE_BYTES) throw new Error(`${file.name} exceeds 20 MB local safety limit.`);
+  const extMatch = file.name.toLowerCase().match(/(\.[a-z0-9]+)$/);
+  const ext = extMatch ? extMatch[1] : "";
   const buf = await file.arrayBuffer();
-  const magic = validateFileMagicBytes(ext, new Uint8Array(buf));
-  if (!magic.ok) throw new Error(`${name}: ${magic.reason}`);
+  const bytes = new Uint8Array(buf);
+  const sig = validateFileMagicBytes(ext, bytes);
+  if (!sig.ok) throw new Error(`${file.name}: ${sig.reason}`);
 
-  const role = ext === ".pptx" || /slide|deck|pitch/i.test(name) ? "slides" : "reference";
+  const looksLikeSlides = /slide|deck|pitch|present/i.test(file.name) || ext === ".pptx";
+  const role = roleOverride || (looksLikeSlides ? "slides" : "reference");
 
-  if (ext === ".txt" || ext === ".md") {
-    const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
-    return parsePlainDocument(name, text, role);
+  if (ext === ".txt" || ext === ".md") return parsePlainDocument(file.name, new TextDecoder("utf-8").decode(bytes), role);
+
+  if (ext === ".pptx" || ext === ".docx") {
+    if (typeof window.JSZip !== "function") throw new Error("Local ZIP parser unavailable.");
+    const zip = await window.JSZip.loadAsync(buf);
+    const pages = [];
+    let totalDecompressed = 0;
+
+    const readSafeXml = async (entry) => {
+      const xml = await entry.async("string");
+      totalDecompressed += xml.length;
+      if (totalDecompressed > SECURITY_LIMITS.MAX_DECOMPRESSED_BYTES) {
+        throw new Error(`${file.name} exceeded 35 MB decompressed archive safety limit.`);
+      }
+      return xml;
+    };
+
+    if (ext === ".pptx") {
+      const slidePaths = Object.keys(zip.files)
+        .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+        .sort((a, b) => Number(a.match(/(\d+)\.xml$/)[1]) - Number(b.match(/(\d+)\.xml$/)[1]))
+        .slice(0, SECURITY_LIMITS.MAX_PPTX_SLIDES);
+      for (let i = 0; i < slidePaths.length; i++) {
+        const txt = parsePptxSlideXml(await readSafeXml(zip.files[slidePaths[i]]));
+        if (txt) pages.push({ page: i + 1, unitLabel: "Slide", text: txt });
+      }
+    } else if (zip.files["word/document.xml"]) {
+      const xml = await readSafeXml(zip.files["word/document.xml"]);
+      const stripped = xml.replace(/<\/w:p>/g, "\n").replace(/<[^>]+>/g, " ").replace(/[ \t]+/g, " ").trim();
+      pages.push(...parsePlainDocument(file.name, stripped, role).pages);
+    }
+
+    const chartPaths = Object.keys(zip.files).filter((k) => /charts\/chart\d+\.xml$/i.test(k)).slice(0, SECURITY_LIMITS.MAX_CHART_FILES);
+    for (let i = 0; i < chartPaths.length; i++) {
+      const ch = parseOoxmlChartXml(await readSafeXml(zip.files[chartPaths[i]]), `Chart ${i + 1}`);
+      if (ch) pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: ch.text });
+    }
+    return { name: file.name, role, pages };
   }
 
   if (ext === ".pdf") {
     const pdfjs = await ensurePdfJs();
-    const pdf = await pdfjs.getDocument({ data: buf, isEvalSupported: false }).promise;
+    const pdf = await pdfjs.getDocument({ data: bytes }).promise;
     const total = Math.min(pdf.numPages, SECURITY_LIMITS.MAX_PDF_PAGES);
     const pages = [];
     for (let p = 1; p <= total; p++) {
       const page = await pdf.getPage(p);
       const tc = await page.getTextContent();
-      const text = reconstructPdfPageItems(tc.items).slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS);
-      if (text) pages.push({ page: p, unitLabel: role === "slides" ? "Slide" : "Page", text });
+      const txt = reconstructPdfPageItems(tc.items || []);
+      if (txt) pages.push({ page: p, unitLabel: role === "slides" ? "Slide" : "Page", text: txt.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
     }
-    return { name, role, pages };
+    return { name: file.name, role, pages };
   }
-
-  if (ext === ".pptx") {
-    if (!window.JSZip) throw new Error("Local archive parser is still loading; retry in a moment.");
-    const zip = await window.JSZip.loadAsync(buf);
-    const runningBytes = { total: 0 };
-    const slideEntries = Object.keys(zip.files)
-      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
-      .sort((a, b) => Number(a.match(/slide(\d+)/i)[1]) - Number(b.match(/slide(\d+)/i)[1]))
-      .slice(0, SECURITY_LIMITS.MAX_PPTX_SLIDES);
-    if (slideEntries.length === 0) throw new Error(`${name} is not a valid .pptx deck.`);
-
-    const pages = [];
-    for (const entryPath of slideEntries) {
-      const slideNum = Number(entryPath.match(/slide(\d+)/i)[1]);
-      const slideXml = await readZipEntryBounded(zip.file(entryPath), runningBytes);
-      const text = parsePptxSlideXml(slideXml).slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS);
-      if (text) pages.push({ page: slideNum, unitLabel: "Slide", text });
-    }
-    const chartEntries = Object.keys(zip.files)
-      .filter((k) => /^ppt\/charts\/chart\d+\.xml$/i.test(k))
-      .sort((a, b) => Number(a.match(/chart(\d+)/i)[1]) - Number(b.match(/chart(\d+)/i)[1]))
-      .slice(0, SECURITY_LIMITS.MAX_CHART_FILES);
-    for (let i = 0; i < chartEntries.length; i++) {
-      const cXml = await readZipEntryBounded(zip.file(chartEntries[i]), runningBytes);
-      const parsed = parseOoxmlChartXml(cXml, `Slide Chart ${i + 1}`);
-      if (parsed) pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
-    }
-    return { name, role: "slides", pages };
-  }
-
-  if (ext === ".docx") {
-    if (!window.JSZip) throw new Error("Local archive parser is still loading; retry in a moment.");
-    const zip = await window.JSZip.loadAsync(buf);
-    const runningBytes = { total: 0 };
-    const docXml = zip.file("word/document.xml");
-    if (!docXml) throw new Error(`${name} is not a valid .docx archive.`);
-    const xmlStr = await readZipEntryBounded(docXml, runningBytes);
-    const parser = new DOMParser();
-    const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
-    if (xmlDoc.getElementsByTagName("parsererror").length > 0) {
-      throw new Error(`${name} contains malformed XML and could not be parsed safely.`);
-    }
-    const pNodes = Array.from(xmlDoc.getElementsByTagName("w:p"));
-    const bodyText = pNodes
-      .map((p) => Array.from(p.getElementsByTagName("w:t")).map((t) => t.textContent || "").join(""))
-      .filter((s) => s.trim())
-      .join("\n");
-
-    const pages = parsePlainDocument(name, bodyText, role).pages;
-    const chartEntries = Object.keys(zip.files)
-      .filter((k) => /^word\/charts\/chart\d+\.xml$/i.test(k))
-      .slice(0, SECURITY_LIMITS.MAX_CHART_FILES);
-    for (let i = 0; i < chartEntries.length; i++) {
-      const cXml = await readZipEntryBounded(zip.file(chartEntries[i]), runningBytes);
-      const parsed = parseOoxmlChartXml(cXml, `Chart ${i + 1}`);
-      if (parsed) pages.push({ page: pages.length + 1, unitLabel: "Chart XML", text: parsed.text.slice(0, SECURITY_LIMITS.MAX_PAGE_CHARS) });
-    }
-    return { name, role, pages };
-  }
-
-  throw new Error(`Unsupported file type: ${name}`);
+  throw new Error(`Unsupported file format: ${ext}`);
 }
 
-async function handleFileList(files) {
-  const arr = Array.from(files || []);
-  if (arr.length === 0) return;
-  const baseDocs = state.isCustomUpload ? [...state.documents] : [];
-  const remainingSlots = Math.max(0, SECURITY_LIMITS.MAX_FILES - baseDocs.length);
-  const toParse = state.isCustomUpload && arr.length <= remainingSlots ? arr : arr.slice(0, SECURITY_LIMITS.MAX_FILES);
-  const willAppend = state.isCustomUpload && arr.length <= remainingSlots && baseDocs.length > 0;
+function commitCustomDocs(parsed, label) {
+  if (parsed.length >= 2) {
+    if (!parsed.some((d) => d.role === "reference")) parsed[parsed.length - 1].role = "reference";
+    if (!parsed.some((d) => d.role === "slides")) parsed[0].role = "slides";
+  }
+  state.isCustomUpload = true;
+  state.heroPreviewSynced = false;
+  state.hasPracticed = false;
+  state.title = label;
+  state.originalDocs = structuredClone(parsed);
+  state.workingDocs = structuredClone(parsed);
+  state.appliedPatches = [];
+  state.chatHistory = [];
+  state.audit = runLocalAudit(state.workingDocs);
+  state.selectedId = state.audit.contradictions[0]?.id || null;
+  state.questions = generatePracticeQuestions(state.audit);
+  state.activeQuestionId = state.questions[0]?.id || null;
+  if ($("#qa-input")) $("#qa-input").value = "";
+  $("#coach-feedback")?.classList.add("hidden");
+  toggleUploadModal(false);
+  renderAll();
+  $("#desk-proof")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  showToast(`Checked ${parsed.length} file${parsed.length === 1 ? "" : "s"} privately on your device`);
+}
 
-  setStatus(`Parsing ${toParse.length} file(s) locally in your browser...`);
+async function handleBulkFiles(fileList) {
+  const files = Array.from(fileList || []).slice(0, SECURITY_LIMITS.MAX_FILES);
+  if (!files.length) return;
+  setSkeleton(true);
   try {
-    const parsedDocs = [];
-    for (const f of toParse) parsedDocs.push(await parseUploadedFile(f));
-    let finalDocs;
-    if (willAppend) {
-      const byName = new Map(baseDocs.map((d) => [d.name, d]));
-      for (const d of parsedDocs) byName.set(d.name, d);
-      finalDocs = [...byName.values()].slice(0, SECURITY_LIMITS.MAX_FILES);
-    } else {
-      finalDocs = parsedDocs;
-    }
-    runAuditAndRender(finalDocs, `Local Student Upload (${finalDocs.length} ${finalDocs.length === 1 ? "file" : "files"})`, true);
-    setStatus(
-      finalDocs.length === 1
-        ? `Parsed ${finalDocs[0].name} locally (0 bytes uploaded). Drop a 2nd file to compare.`
-        : `Parsed ${finalDocs.length} local files with 0 bytes uploaded.`
-    );
-    showToast(finalDocs.length === 1 ? `Loaded ${finalDocs[0].name} · Add 1 more file to compare` : `Audited ${finalDocs.length} local files`);
+    const parsed = [];
+    for (const f of files) parsed.push(await parseLocalStudentFile(f));
+    commitCustomDocs(parsed, `Your ${parsed.length} Local Student Files`);
   } catch (err) {
-    setStatus(err.message || "Could not parse uploaded file.", true);
+    showToast(err?.message || "Could not parse selected files.");
+  } finally {
+    setSkeleton(false);
   }
 }
 
-// Interactive Hero 3D Desk + Silky Zero-Reflow Before/After Sync Toggle (Alt+S)
-function initHeroStudio() {
-  const hero = $("hero-inset");
-  const deskShell = document.querySelector(".desk-shell");
-  const segBtns = Array.from(document.querySelectorAll(".desk-seg-btn"));
-  const card = $("desk-card");
-  const badge = $("desk-badge");
+async function runTwoSlotAudit() {
+  const pasteA = ($("#paste-slot-a")?.value || "").trim();
+  const pasteB = ($("#paste-slot-b")?.value || "").trim();
+  const parsed = [];
+  setSkeleton(true);
+  try {
+    if (state.slotAFile) parsed.push(await parseLocalStudentFile(state.slotAFile, "slides"));
+    else if (pasteA) parsed.push(parsePlainDocument("Pasted-Slides.md", pasteA, "slides"));
 
-  let mode = "before";
-  const applyDeskMode = (next) => {
-    mode = next;
-    const isAfter = mode === "after";
-    deskShell?.classList.toggle("is-synced", isAfter);
-    card?.classList.toggle("is-synced", isAfter);
-    segBtns.forEach((b) => {
-      const active = b.dataset.deskMode === mode;
-      b.classList.toggle("is-active", active);
-      b.setAttribute("aria-pressed", String(active));
-    });
-    if (badge) {
-      badge.textContent = isAfter ? "100/100" : "46/100";
-      badge.classList.toggle("is-ok", isAfter);
-      badge.classList.toggle("is-warn", !isAfter);
+    if (state.slotBFile) parsed.push(await parseLocalStudentFile(state.slotBFile, "reference"));
+    else if (pasteB) parsed.push(parsePlainDocument("Pasted-Report.md", pasteB, "reference"));
+
+    if (parsed.length < 2) {
+      showToast("Add both your Slides (Box 1) and your Report (Box 2) via file or pasted text.");
+      return;
     }
-  };
-
-  segBtns.forEach((b) => b.addEventListener("click", () => applyDeskMode(b.dataset.deskMode)));
-  document.addEventListener("keydown", (e) => {
-    if (e.altKey && (e.key === "s" || e.key === "S")) {
-      e.preventDefault();
-      applyDeskMode(mode === "before" ? "after" : "before");
-    }
-  });
-
-  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-  if (!reduceMotion && hero && card && window.matchMedia?.("(pointer: fine)")?.matches) {
-    hero.addEventListener("pointermove", (e) => {
-      const r = hero.getBoundingClientRect();
-      hero.style.setProperty("--hero-mx", `${(((e.clientX - r.left) / r.width) * 100).toFixed(1)}%`);
-      hero.style.setProperty("--hero-my", `${(((e.clientY - r.top) / r.height) * 100).toFixed(1)}%`);
-
-      const cr = card.getBoundingClientRect();
-      const dx = Math.max(-1, Math.min(1, (e.clientX - (cr.left + cr.width / 2)) / (cr.width / 2)));
-      const dy = Math.max(-1, Math.min(1, (e.clientY - (cr.top + cr.height / 2)) / (cr.height / 2)));
-      card.style.setProperty("--rx", `${(-dy * 4.0).toFixed(2)}deg`);
-      card.style.setProperty("--ry", `${(dx * 4.0).toFixed(2)}deg`);
-    });
-    hero.addEventListener("pointerleave", () => {
-      card.style.setProperty("--rx", "0deg");
-      card.style.setProperty("--ry", "0deg");
-    });
+    commitCustomDocs(parsed, "Your Slides vs. Report");
+  } catch (err) {
+    showToast(err?.message || "Could not analyze provided files.");
+  } finally {
+    setSkeleton(false);
   }
+}
 
-  $("btn-hero-upload")?.addEventListener("click", () => {
-    $("file-input")?.click();
-    $("workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
+/* Interactive 3D Pointer Tilt */
+function wire3DStage() {
+  const stage = $("#hero-3d-stage");
+  const rig = $("#hero-3d-rig");
+  if (!stage || !rig) return;
+  stage.addEventListener("pointermove", (e) => {
+    if (window.innerWidth <= 980) return;
+    const r = stage.getBoundingClientRect();
+    const nx = (e.clientX - r.left) / r.width - 0.5;
+    const ny = (e.clientY - r.top) / r.height - 0.5;
+    rig.style.transform = `rotateX(${(-ny * 12).toFixed(2)}deg) rotateY(${(nx * 16).toFixed(2)}deg)`;
+  });
+  stage.addEventListener("pointerleave", () => {
+    rig.style.transform = window.innerWidth <= 980 ? "none" : "rotateX(4deg) rotateY(-8deg)";
   });
 }
 
-// Top scroll progress hairline + choreographed scroll reveal
-function initScrollChoreography() {
-  const topbar = $("topbar");
-  let ticking = false;
-  const onScroll = () => {
-    if (ticking) return;
-    ticking = true;
-    requestAnimationFrame(() => {
-      const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      topbar?.style.setProperty("--scroll-p", Math.max(0, Math.min(1, window.scrollY / max)).toFixed(4));
-      ticking = false;
-    });
-  };
-  window.addEventListener("scroll", onScroll, { passive: true });
-  onScroll();
-
-  const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-  const els = Array.from(document.querySelectorAll("[data-reveal]"));
-  if (!reduceMotion && "IntersectionObserver" in window) {
-    document.documentElement.classList.add("js-motion");
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const ent of entries) {
-          if (ent.isIntersecting) {
-            ent.target.classList.add("is-in");
-            io.unobserve(ent.target);
-          }
-        }
-      },
-      { threshold: 0.08, rootMargin: "0px 0px -24px 0px" }
-    );
-    els.forEach((el) => io.observe(el));
-  } else {
+function wireScrollReveal() {
+  const els = $$("[data-reveal]");
+  if (!("IntersectionObserver" in window)) {
     els.forEach((el) => el.classList.add("is-in"));
+    return;
   }
-}
-
-// Interactive 5-Step Spotlight Guided Tour (Auto-runs once on first visit, replayable from header Guide)
-function initGuidedTour() {
-  const backdrop = $("tour-backdrop");
-  const spotlight = $("tour-spotlight");
-  const card = $("tour-card");
-  const pill = $("tour-step-pill");
-  const titleEl = $("tour-title");
-  const bodyEl = $("tour-body");
-  const fillEl = $("tour-progress-fill");
-  const prevBtn = $("tour-prev");
-  const nextBtn = $("tour-next");
-  const skipBtn = $("tour-skip");
-  const closeBtn = $("tour-close");
-  if (!card || !spotlight) return;
-
-  const steps = [
-    {
-      target: "#studio-intake",
-      tab: "audit",
-      title: "Switch packs or upload your files",
-      body: "A real Undergraduate Thesis sample is preloaded so you can test right away. Switch to Robotics grant, click Upload files, or drag 2 to 5 local .pptx, .pdf, or .docx files anywhere onto the studio."
-    },
-    {
-      target: "#vault-strip",
-      tab: "audit",
-      title: "Watch your Readiness Ring climb",
-      body: "Readiness starts at 46/100 because the sample deck disagrees with the thesis report in 3 places. Every mismatch you sync updates this ring live."
-    },
-    {
-      target: "#proof-stage",
-      tab: "audit",
-      title: "Inspect side by side and click Sync",
-      body: "Select any issue from the left ledger to compare your slide against the verified report with numbers highlighted in context. Click Sync to patch it locally with one-click Undo."
-    },
-    {
-      target: "#rehearsal-stage",
-      tab: "rehearsal",
-      title: "Rehearse tough judge Q&A offline",
-      body: "Every mismatch becomes a timed examiner question. Speak aloud or tap Insert sample calm answer to check your 115-160 WPM pace gauge and highlighted filler words."
-    },
-    {
-      target: "#export-panel-head",
-      tab: "export",
-      title: "Export Anki cards and synced slides",
-      body: "Download ready-to-import Anki flashcards (.csv), a Markdown fix checklist, your Synced Slides (.md), or JSON. Zero bytes ever leave your device."
-    }
-  ];
-
-  let active = false;
-  let idx = 0;
-
-  const positionSpotlight = () => {
-    if (!active) return;
-    const target = document.querySelector(steps[idx].target);
-    if (!target) return;
-    const r = target.getBoundingClientRect();
-    const pad = 8;
-    const top = Math.max(8, r.top - pad);
-    const left = Math.max(6, r.left - pad);
-    const width = Math.min(window.innerWidth - left - 6, r.width + pad * 2);
-    const height = Math.min(window.innerHeight - top - 8, Math.max(64, r.height + pad * 2));
-
-    spotlight.style.top = `${top}px`;
-    spotlight.style.left = `${left}px`;
-    spotlight.style.width = `${width}px`;
-    spotlight.style.height = `${height}px`;
-
-    if (window.innerWidth > 640) {
-      const cardH = card.offsetHeight || 220;
-      const cardW = card.offsetWidth || 380;
-      const spaceBelow = window.innerHeight - (top + height);
-      const cardTop = spaceBelow >= cardH + 20 ? top + height + 14 : Math.max(16, top - cardH - 14);
-      const cardLeft = Math.max(16, Math.min(window.innerWidth - cardW - 16, left));
-      card.style.top = `${cardTop}px`;
-      card.style.left = `${cardLeft}px`;
-      card.style.bottom = "auto";
-    }
-  };
-
-  const renderStep = () => {
-    const step = steps[idx];
-    if (step.tab) switchTab(step.tab);
-    pill.textContent = `Step ${idx + 1} of ${steps.length}`;
-    titleEl.textContent = step.title;
-    bodyEl.textContent = step.body;
-    fillEl.style.width = `${Math.round(((idx + 1) / steps.length) * 100)}%`;
-    prevBtn.disabled = idx === 0;
-    nextBtn.textContent = idx === steps.length - 1 ? "Done" : "Next step";
-
-    const target = document.querySelector(step.target);
-    if (target) {
-      target.scrollIntoView({ behavior: "smooth", block: "center" });
-      setTimeout(positionSpotlight, 320);
-      setTimeout(positionSpotlight, 560);
-    }
-    positionSpotlight();
-  };
-
-  const openTour = () => {
-    active = true;
-    idx = 0;
-    backdrop?.classList.remove("hidden");
-    spotlight.classList.remove("hidden");
-    card.classList.remove("hidden");
-    renderStep();
-  };
-
-  const closeTour = () => {
-    active = false;
-    safeStorageSet("bisik_prep_tour_seen_v1", "1");
-    backdrop?.classList.add("hidden");
-    spotlight.classList.add("hidden");
-    card.classList.add("hidden");
-  };
-
-  $("btn-nav-tour")?.addEventListener("click", openTour);
-  prevBtn?.addEventListener("click", () => { if (idx > 0) { idx -= 1; renderStep(); } });
-  nextBtn?.addEventListener("click", () => {
-    if (idx < steps.length - 1) { idx += 1; renderStep(); }
-    else { closeTour(); showToast("Guide complete · Try clicking Sync on the proof sheet"); }
-  });
-  skipBtn?.addEventListener("click", closeTour);
-  closeBtn?.addEventListener("click", closeTour);
-  backdrop?.addEventListener("click", closeTour);
-
-  document.addEventListener("keydown", (e) => {
-    if (!active) return;
-    if (e.key === "Escape") closeTour();
-    else if (e.key === "ArrowRight") nextBtn?.click();
-    else if (e.key === "ArrowLeft" && idx > 0) prevBtn?.click();
-  });
-  window.addEventListener("resize", () => { if (active) positionSpotlight(); }, { passive: true });
-  window.addEventListener("scroll", () => { if (active) positionSpotlight(); }, { passive: true });
-
-  const suppressAuto = new URLSearchParams(window.location.search).get("notour") === "1";
-  if (!suppressAuto && safeStorageGet("bisik_prep_tour_seen_v1") !== "1") {
-    setTimeout(() => {
-      if (!active && safeStorageGet("bisik_prep_tour_seen_v1") !== "1") openTour();
-    }, 680);
-  }
-}
-
-// Self-healing runtime watchdog, resource lifecycle cleanup, and offline Service Worker
-function initResilienceAndLifecycle() {
-  let lastRecoveryTs = 0;
-  const recoverWorkspace = () => {
-    const now = Date.now();
-    if (now - lastRecoveryTs < 1500) return;
-    lastRecoveryTs = now;
-    try {
-      stopRehearsal(false);
-      const fallback = state.originalDocuments.length > 0 ? state.originalDocuments : loadThesisDefenseSample().documents;
-      const fallbackTitle = state.scenarioTitle || loadThesisDefenseSample().title;
-      runAuditAndRender(fallback, fallbackTitle, state.isCustomUpload && state.originalDocuments.length > 0, false);
-      showToast("Recovered cleanly · Workspace is ready");
-    } catch (_) {
-      const fresh = loadThesisDefenseSample();
-      runAuditAndRender(fresh.documents, fresh.title, false, false);
-    }
-  };
-
-  window.addEventListener("error", (ev) => {
-    if (ev?.message && /ResizeObserver/i.test(ev.message)) return;
-    recoverWorkspace();
-  });
-  window.addEventListener("unhandledrejection", (ev) => {
-    ev.preventDefault?.();
-    recoverWorkspace();
-  });
-  document.addEventListener("visibilitychange", () => {
-    document.body.classList.toggle("is-bg-tab", document.visibilityState === "hidden");
-  });
-  window.addEventListener("pagehide", () => {
-    stopRehearsal(false);
-    if (state.scoreRaf) cancelAnimationFrame(state.scoreRaf);
-  });
-
-  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach((en) => {
+      if (en.isIntersecting) {
+        en.target.classList.add("is-in");
+        io.unobserve(en.target);
+      }
     });
-  }
+  }, { threshold: 0.08 });
+  els.forEach((el) => io.observe(el));
 }
 
-// Wire studio UI events
-document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => switchTab(t.dataset.tab)));
-window.addEventListener("resize", () => requestAnimationFrame(updateTabIndicator), { passive: true });
-
-document.querySelectorAll(".lf-btn").forEach((b) => {
-  b.addEventListener("click", () => {
-    state.queueView = b.dataset.queueView;
-    state.selectedQueueIdx = 0;
-    renderEditorialWorkbench();
-  });
-});
-
-$("btn-sample-thesis").addEventListener("click", () => {
-  state.activeSampleKey = "thesis";
-  const pack = loadThesisDefenseSample();
-  runAuditAndRender(pack.documents, pack.title, false);
-  setStatus("");
-  showToast("Loaded Thesis defense pack");
-});
-
-$("btn-sample-robotics").addEventListener("click", () => {
-  state.activeSampleKey = "robotics";
-  const pack = loadCommunityRoboticsSample();
-  runAuditAndRender(pack.documents, pack.title, false);
-  setStatus("");
-  showToast("Loaded Robotics grant pack");
-});
-
-// Full-studio magnetic drag-and-drop
-const studioFrame = $("studio-frame");
-let dragDepth = 0;
-studioFrame?.addEventListener("dragenter", (e) => {
-  e.preventDefault();
-  dragDepth += 1;
-  studioFrame.classList.add("is-dragging");
-});
-studioFrame?.addEventListener("dragover", (e) => {
-  e.preventDefault();
-});
-studioFrame?.addEventListener("dragleave", () => {
-  dragDepth = Math.max(0, dragDepth - 1);
-  if (dragDepth === 0) studioFrame.classList.remove("is-dragging");
-});
-studioFrame?.addEventListener("drop", (e) => {
-  e.preventDefault();
-  dragDepth = 0;
-  studioFrame.classList.remove("is-dragging");
-  handleFileList(e.dataTransfer?.files);
-});
-
-$("file-input").addEventListener("change", (e) => {
-  handleFileList(e.target.files);
-  e.target.value = "";
-});
-
-$("btn-mic").addEventListener("click", startRehearsal);
-$("btn-stop-mic").addEventListener("click", () => stopRehearsal(true));
-document.querySelectorAll(".lang-btn[data-speech-lang]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    state.speechLang = btn.dataset.speechLang;
-    document.querySelectorAll(".lang-btn[data-speech-lang]").forEach((b) => {
-      const active = b === btn;
-      b.classList.toggle("is-active", active);
-      b.setAttribute("aria-pressed", String(active));
-    });
-    if (state.isRehearsing) {
-      startRehearsal();
-    } else {
-      showToast(state.speechLang === "id-ID" ? "Voice language set to Bahasa Indonesia (ID)" : "Voice language set to English (EN)");
-    }
-  });
-});
-$("btn-score-text").addEventListener("click", () => scoreDelivery());
-$("rehearsal-transcript").addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-    e.preventDefault();
-    scoreDelivery();
+/* FRIENDLY EVERYDAY 4-STEP AUTO-START GUIDE */
+const TOUR_STEPS = [
+  {
+    target: "#hero-scenario-bar",
+    title: "1. Add your slides & report (or try an example)",
+    desc: "Click Check my own slides & report to upload PowerPoint, PDF, or Word files privately on your device, or try the ready-made Thesis or Robotics example right now."
+  },
+  {
+    target: "#proof-sheets",
+    title: "2. Spot wrong numbers & fix in 1 click",
+    desc: "We put your outdated slide on the left and your verified report on the right so you see the exact mistake immediately. Click Fix slide to update it cleanly."
+  },
+  {
+    target: "#copilot-pane",
+    title: "3. Get honest Q&A scripts from your files",
+    desc: "Not sure what the examiner will ask? Tap a quick question here for a calm, truthful response backed by your page numbers. We never advise bluffing."
+  },
+  {
+    target: "#desk-rehearse",
+    title: "4. Practice speaking & download your fixed pack",
+    desc: "Rehearse tough questions aloud in English or Bahasa Indonesia under a 45-second clock, then download your updated slide text, checklist, and Anki flashcards."
   }
-});
+];
 
-$("btn-demo-answer").addEventListener("click", () => {
-  const q = state.questions[state.activeQuestionIdx];
-  if (!q) return;
-  const isId = state.speechLang === "id-ID";
-  if (q.category === "Contradiction Trap" && q.expectedNumbers?.length >= 2) {
-    $("rehearsal-transcript").value = isId
-      ? `Terima kasih atas koreksinya. Angka yang terverifikasi pada laporan utama kami adalah ${q.expectedNumbers[0]}. Nilai ${q.expectedNumbers[1]} pada slide berasal dari draf revisi sebelumnya sebelum pengujian terakhir selesai, dan akan segera saya perbarui di seluruh salinan presentasi agar semua dokumen sesuai.`
-      : `Thank you for catching that mismatch. The verified figure from our audited reference report is ${q.expectedNumbers[0]}. The ${q.expectedNumbers[1]} listed on the slide came from an earlier draft, and I will update the deck before final submission so every number aligns cleanly.`;
-  } else if (q.category === "Evidence Verification" && q.expectedNumbers?.length >= 1) {
-    const citePage = q.expectedCitations?.[0] ? `Slide/Page ${q.expectedCitations[0]}` : "our primary data table";
-    $("rehearsal-transcript").value = isId
-      ? `Angka ${q.expectedNumbers[0]} tersebut berasal langsung dari tabel hasil evaluasi utama dan lampiran metodologi kami yang telah diaudit bersama. Saya akan menambahkan catatan sumber eksplisit pada ${citePage} agar setiap penguji dapat memverifikasi perhitungan serta jumlah sampelnya secara langsung tanpa ragu.`
-      : `That ${q.expectedNumbers[0]} headline figure comes directly from our evaluated test split and full reference appendix. I will add an explicit table and methodology footnote on ${citePage} so every reviewer can trace the exact calculation and sample boundary immediately.`;
+function positionSpotlightNow() {
+  if (!state.tourActive) return;
+  const step = TOUR_STEPS[state.tourIndex];
+  const el = $(step.target);
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  const top = Math.max(64, r.top - 6);
+  const height = Math.max(60, Math.min(r.height + 12, window.innerHeight - 16 - top));
+  const left = Math.max(8, r.left - 6);
+  const right = Math.min(window.innerWidth - 8, r.right + 6);
+  const spot = $("#tour-spotlight");
+  spot.style.left = `${left}px`;
+  spot.style.top = `${top}px`;
+  spot.style.width = `${Math.max(80, right - left)}px`;
+  spot.style.height = `${height}px`;
+
+  const card = $("#tour-card");
+  if (window.innerWidth > 980 && step.target === "#copilot-pane") {
+    card.style.left = "24px";
+    card.style.right = "auto";
   } else {
-    $("rehearsal-transcript").value = isId
-      ? `Keterbatasan utama dari implementasi saat ini adalah cakupan tata letak dokumen hasil pindai yang belum memiliki teks terstruktur secara rapi. Pada iterasi berikutnya kami akan memperluas pengujian lintas dokumen nyata serta menambah tes regresi otomatis sambil tetap menjaga pemrosesan lokal di perangkat.`
-      : `The main limitation of our current implementation is scope coverage across edge-case formatting in scanned documents. In our next iteration, we will benchmark additional real-world student files and expand automated regression tests while keeping 100% local processing.`;
+    card.style.left = "auto";
+    card.style.right = "24px";
   }
-  scoreDelivery(21);
-});
+}
 
-$("btn-dl-anki").addEventListener("click", () => {
-  triggerDownload("bisik-prep-anki-deck.csv", buildAnkiCsv(state.report, state.questions, state.appliedPatches), "text/csv;charset=utf-8");
-});
-$("btn-dl-md").addEventListener("click", () => {
-  triggerDownload("bisik-prep-fix-checklist.md", buildRevisionChecklistMarkdown(state.report, state.questions, `${state.scenarioTitle} · Bisik Prep Audit`, state.appliedPatches), "text/markdown;charset=utf-8");
-});
-$("btn-dl-patch")?.addEventListener("click", () => {
-  triggerDownload("bisik-prep-synced-slides.md", buildSyncedPatchMarkdown(state.documents, state.appliedPatches, `${state.scenarioTitle} · Synced Slides`), "text/markdown;charset=utf-8");
-});
-$("btn-dl-json")?.addEventListener("click", () => {
-  triggerDownload("bisik-prep-audit-report.json", buildAuditJsonReport(state.report, state.appliedPatches, state.scenarioTitle), "application/json;charset=utf-8");
-});
+function startTour() {
+  state.tourActive = true;
+  state.tourIndex = 0;
+  document.body.classList.add("tour-active");
+  $$("[data-reveal]").forEach((el) => el.classList.add("is-in"));
+  $("#tour-backdrop").classList.remove("hidden");
+  $("#tour-spotlight").classList.remove("hidden");
+  $("#tour-card").classList.remove("hidden");
+  renderTourStep();
+}
 
-document.querySelectorAll(".btn-copy").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const target = $(btn.dataset.copyTarget);
-    if (!target) return;
-    try {
-      await navigator.clipboard.writeText(target.textContent || "");
-      const old = btn.textContent;
-      btn.textContent = "Copied";
-      showToast("Copied to clipboard");
-      setTimeout(() => { btn.textContent = old; }, 1400);
-    } catch (_) {
-      showToast("Select and copy manually");
+function closeTour() {
+  state.tourActive = false;
+  document.body.classList.remove("tour-active");
+  $("#tour-backdrop").classList.add("hidden");
+  $("#tour-spotlight").classList.add("hidden");
+  $("#tour-card").classList.add("hidden");
+  try { localStorage.setItem(TOUR_STORAGE_KEY, "1"); } catch {}
+}
+
+function renderTourStep() {
+  const step = TOUR_STEPS[state.tourIndex];
+  const el = $(step.target);
+  if (el) {
+    el.classList.add("is-in");
+    const y = state.tourIndex === 0 ? 0 : Math.max(0, el.getBoundingClientRect().top + window.scrollY - 96);
+    window.scrollTo({ top: y, behavior: "instant" });
+  }
+  positionSpotlightNow();
+  requestAnimationFrame(positionSpotlightNow);
+  $("#tour-step-pill").textContent = `Step ${state.tourIndex + 1} of ${TOUR_STEPS.length}`;
+  $("#tour-title").textContent = step.title;
+  $("#tour-desc").textContent = step.desc;
+  $("#tour-fill").style.width = `${((state.tourIndex + 1) / TOUR_STEPS.length) * 100}%`;
+  $("#tour-prev").disabled = state.tourIndex === 0;
+  $("#tour-next").textContent = state.tourIndex === TOUR_STEPS.length - 1 ? "Got it, let's start" : "Next";
+}
+
+function wireEvents() {
+  $$(".hero-pack-btn[data-scenario]").forEach((btn) => {
+    btn.addEventListener("click", () => loadScenario(btn.dataset.scenario, true, true));
+  });
+
+  $("#btn-3d-draft")?.addEventListener("click", () => { state.heroPreviewSynced = false; renderHero3DDeck(); });
+  $("#btn-3d-synced")?.addEventListener("click", () => { state.heroPreviewSynced = true; renderHero3DDeck(); });
+
+  $("#btn-nav-upload")?.addEventListener("click", () => toggleUploadModal(true));
+  $("#btn-hero-upload")?.addEventListener("click", () => toggleUploadModal(true));
+  $("#btn-ribbon-upload")?.addEventListener("click", () => toggleUploadModal(true));
+  $("#btn-close-upload")?.addEventListener("click", () => toggleUploadModal(false));
+  $("#upload-modal")?.addEventListener("click", (e) => { if (e.target.id === "upload-modal") toggleUploadModal(false); });
+
+  $("#btn-jump-download")?.addEventListener("click", () => {
+    setFolioTab("export");
+    state.activeExportTab = "synced";
+    renderExportSheet();
+    $("#desk-folio")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  $("#btn-pick-slot-a")?.addEventListener("click", () => $("#file-input-a").click());
+  $("#btn-pick-slot-b")?.addEventListener("click", () => $("#file-input-b").click());
+  $("#btn-bulk-pick")?.addEventListener("click", () => $("#file-input").click());
+
+  $("#file-input-a")?.addEventListener("change", (e) => {
+    state.slotAFile = e.target.files?.[0] || null;
+    $("#slot-a-status").textContent = state.slotAFile ? `Selected: ${state.slotAFile.name}` : "PowerPoint (.pptx), PDF, or text";
+  });
+  $("#file-input-b")?.addEventListener("change", (e) => {
+    state.slotBFile = e.target.files?.[0] || null;
+    $("#slot-b-status").textContent = state.slotBFile ? `Selected: ${state.slotBFile.name}` : "PDF, Word (.docx), or text";
+  });
+  $("#file-input")?.addEventListener("change", (e) => {
+    if (e.target.files?.length) handleBulkFiles(e.target.files);
+    e.target.value = "";
+  });
+
+  $("#btn-run-custom-audit")?.addEventListener("click", runTwoSlotAudit);
+  $("#btn-dl-sample-files")?.addEventListener("click", () => {
+    downloadText("Sample-Defense-Slides.md", "[Slide 8]\nDataset & Protocol: Evaluated on 1,250 student samples.\n\n[Slide 14]\nResults Overview: Validation accuracy reached 94.2% with retrieval latency of 14.5ms.\n", "text/markdown");
+    setTimeout(() => {
+      downloadText("Sample-Thesis-Report.md", "[Page 42]\nTable 3.1: Stratified 5-fold cross-validation across 1,420 held-out student samples.\n\n[Page 68]\nTable 4.3: Verified 5-fold validation accuracy reaches 91.8% with median latency 2.83ms.\n", "text/markdown");
+    }, 250);
+    showToast("Downloaded 2 sample test files");
+  });
+
+  $("#btn-clear-uploads")?.addEventListener("click", () => {
+    state.slotAFile = null; state.slotBFile = null;
+    if ($("#file-input-a")) $("#file-input-a").value = "";
+    if ($("#file-input-b")) $("#file-input-b").value = "";
+    $("#slot-a-status").textContent = "PowerPoint (.pptx), PDF, or text";
+    $("#slot-b-status").textContent = "PDF, Word (.docx), or text";
+    $("#paste-slot-a").value = ""; $("#paste-slot-b").value = "";
+    loadScenario("thesis", true, false);
+  });
+
+  $("#btn-sync-all")?.addEventListener("click", syncAllRemaining);
+  $("#btn-reset-all")?.addEventListener("click", () => {
+    state.workingDocs = structuredClone(state.originalDocs);
+    state.appliedPatches = [];
+    state.selectedId = null;
+    showToast("Undid all slide fixes");
+    runAuditAndRender();
+  });
+
+  $("#qa-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    runDefenseAiQuery($("#qa-input").value);
+  });
+
+  $$(".lang-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.speechLang = btn.dataset.speechLang;
+      $$(".lang-btn").forEach((b) => {
+        const on = b === btn;
+        b.classList.toggle("is-active", on);
+        b.setAttribute("aria-pressed", String(on));
+      });
+    });
+  });
+  $("#btn-mic")?.addEventListener("click", startVoiceRehearsal);
+  $("#btn-stop-mic")?.addEventListener("click", () => stopVoiceRehearsal(true));
+  $("#btn-score-text")?.addEventListener("click", () => scoreActiveAnswer());
+  $("#btn-demo-answer")?.addEventListener("click", () => {
+    const active = state.questions.find((q) => q.id === state.activeQuestionId) || state.questions[0];
+    const verified = active?.expectedNumbers?.[0] || "the verified figure";
+    const draft = active?.expectedNumbers?.[1];
+    const sampleEn = draft
+      ? `Thank you for catching that mismatch. Our verified figure in the audited report is ${verified}. The ${draft} on the slide came from an earlier draft, and I am updating it to match before final submission.`
+      : `Thank you for asking. Our verified result is ${verified}, backed directly by our methodology table and held-out evaluation split, and we document its clear boundary conditions honestly.`;
+    const sampleId = draft
+      ? `Terima kasih atas koreksinya. Angka yang terverifikasi pada laporan utama kami adalah ${verified}. Nilai ${draft} pada slide berasal dari draf sebelumnya dan sudah saya perbarui agar seluruh dokumen sesuai.`
+      : `Terima kasih atas pertanyaannya. Hasil terverifikasi kami adalah ${verified} sesuai tabel metodologi pengujian, lengkap dengan batasan penelitian yang kami catat secara jujur.`;
+    $("#rehearsal-transcript").value = state.speechLang === "id-ID" ? sampleId : sampleEn;
+    scoreActiveAnswer(14);
+  });
+  $("#rehearsal-transcript")?.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); scoreActiveAnswer(); }
+  });
+
+  $$(".folio-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setFolioTab(btn.dataset.folioTab));
+  });
+
+  $("#btn-rerun-eval")?.addEventListener("click", () => {
+    state.evaluation = runAcademicEvaluation();
+    renderMlProof();
+    showToast(`Re-trained local L2 model in ${state.evaluation.trainMs} ms (${state.evaluation.results[2].f1}% F1)`);
+  });
+
+  $$(".es-tab").forEach((t) => {
+    t.addEventListener("click", () => { state.activeExportTab = t.dataset.exportTab; renderExportSheet(); });
+  });
+  $("#btn-copy-active")?.addEventListener("click", async () => {
+    await navigator.clipboard.writeText($("#export-preview").textContent);
+    showToast("Copied to clipboard");
+  });
+  $("#btn-dl-md")?.addEventListener("click", () => {
+    downloadText("bisik-prep-fix-checklist.md", getExportText("checklist"), "text/markdown");
+    showToast("Downloaded fix checklist (.md)");
+  });
+  $("#btn-dl-patch")?.addEventListener("click", () => {
+    downloadText("bisik-prep-fixed-slides.md", getExportText("synced"), "text/markdown");
+    showToast("Downloaded updated slide text (.md)");
+  });
+  $("#btn-dl-anki")?.addEventListener("click", () => {
+    downloadText("bisik-prep-anki-flashcards.csv", getExportText("anki"), "text/csv;charset=utf-8");
+    showToast("Downloaded Anki flashcards (.csv)");
+  });
+  $("#btn-dl-json")?.addEventListener("click", () => {
+    downloadText("bisik-prep-audit-report.json", buildAuditJsonReport(state.audit, state.appliedPatches, state.title), "application/json");
+    showToast("Downloaded Audit + ML JSON");
+  });
+
+  $("#btn-nav-guide")?.addEventListener("click", startTour);
+  $("#tour-close")?.addEventListener("click", closeTour);
+  $("#tour-skip")?.addEventListener("click", closeTour);
+  $("#tour-prev")?.addEventListener("click", () => { if (state.tourIndex > 0) { state.tourIndex--; renderTourStep(); } });
+  $("#tour-next")?.addEventListener("click", () => {
+    if (state.tourIndex < TOUR_STEPS.length - 1) { state.tourIndex++; renderTourStep(); }
+    else closeTour();
+  });
+
+  window.addEventListener("scroll", () => { if (state.tourActive) positionSpotlightNow(); }, { passive: true });
+  window.addEventListener("resize", () => { if (state.tourActive) positionSpotlightNow(); }, { passive: true });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (state.tourActive) closeTour();
+      toggleUploadModal(false);
     }
   });
-});
+}
 
-// Boot studio immediately
-initResilienceAndLifecycle();
-initHeroStudio();
-initScrollChoreography();
-initGuidedTour();
-const initial = loadThesisDefenseSample();
-runAuditAndRender(initial.documents, initial.title, false);
+function init() {
+  state.model = getTrainedAcademicModel();
+  state.evaluation = runAcademicEvaluation();
+  wireEvents();
+  wire3DStage();
+  wireScrollReveal();
+  loadScenario("thesis", false, false);
+
+  const skipParam = new URLSearchParams(location.search).get("notour") === "1";
+  let seen = false;
+  try { seen = localStorage.getItem(TOUR_STORAGE_KEY) === "1"; } catch {}
+  if (!skipParam && !seen) setTimeout(startTour, 550);
+
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+}
+
+init();

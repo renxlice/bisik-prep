@@ -13,6 +13,8 @@ import { auditDocumentsForContradictions, applyContradictionFix } from "../src/a
 import { generatePracticeQuestions, evaluateRehearsalResponse } from "../src/rehearsal/speech-coach.mjs";
 import { buildAnkiCsv, buildRevisionChecklistMarkdown, buildSyncedPatchMarkdown, buildAuditJsonReport } from "../src/export/study-exporter.mjs";
 import { loadThesisDefenseSample, loadCommunityRoboticsSample, THESIS_CHART_XML } from "../src/samples/student-corpora.mjs";
+import { runAcademicEvaluation, scoreAcademicConflict, trainAcademicRiskModel } from "../src/ml/academic-risk-model.mjs";
+import { buildDefenseBrief, buildDefensePrompts, askLocalDefenseCoach } from "../src/ai/local-defense-coach.mjs";
 
 test("reconstructPdfPageItems preserves multi-column table alignment from out-of-order PDF items", () => {
   const items = [
@@ -408,4 +410,87 @@ test("speech coach handles spoken STT formats accurately and rejects repetitive 
   );
   assert.equal(ungrounded.acknowledgedHonesty, false, "Evidence Verification without source/methodology anchor must flag Needs fix");
   assert.ok(ungrounded.totalScore < 85);
+});
+
+test("L2 Academic Risk Classifier outperforms both baselines on 30 held-out student pairs with 0% FPR", () => {
+  const ev = runAcademicEvaluation();
+  assert.equal(ev.trainSize, 30);
+  assert.equal(ev.testSize, 30);
+  const [baseA, baseB, ours] = ev.results;
+  assert.ok(ours.f1 >= 95, `Expected L2 F1 >= 95%, got ${ours.f1}%`);
+  assert.ok(ours.f1 > baseA.f1 + 10, `Expected F1 gain > 10pp over Naive Diff (${ours.f1} vs ${baseA.f1})`);
+  assert.ok(ours.f1 > baseB.f1 + 15, `Expected F1 gain > 15pp over Regex (${ours.f1} vs ${baseB.f1})`);
+  assert.equal(ours.fp, 0, "Expected 0 false positives on held-out student pairs");
+  assert.ok(ours.brier < baseA.brier && ours.brier < baseB.brier);
+});
+
+test("scoreAcademicConflict produces calibrated probability and linear feature attributions", () => {
+  const model = trainAcademicRiskModel();
+  const sample = loadThesisDefenseSample();
+  const report = auditDocumentsForContradictions(sample.documents, (c) => scoreAcademicConflict(c, model));
+  assert.ok(report.contradictions.length >= 3);
+  for (const c of report.contradictions) {
+    assert.ok(c.mlRisk && c.mlRisk.probabilityPct >= 55 && c.mlRisk.contributions.length >= 2);
+  }
+});
+
+test("buildDefenseBrief produces verdict and tickable checklist for Thesis and Robotics packs", () => {
+  const model = trainAcademicRiskModel();
+  const thesis = loadThesisDefenseSample();
+  const repT = auditDocumentsForContradictions(thesis.documents, (c) => scoreAcademicConflict(c, model));
+  const briefT = buildDefenseBrief(repT, thesis.documents, []);
+  assert.ok(briefT.verdictTitle.includes("3 presentation mismatches"));
+  assert.equal(briefT.checklist.length, 3);
+
+  const rob = loadCommunityRoboticsSample();
+  const repR = auditDocumentsForContradictions(rob.documents, (c) => scoreAcademicConflict(c, model));
+  const briefR = buildDefenseBrief(repR, rob.documents, []);
+  assert.ok(briefR.verdictTitle.includes("mismatches"));
+  assert.ok(briefR.checklist.length >= 2);
+});
+
+test("askLocalDefenseCoach returns grounded honest defense script with citations in under 5ms", () => {
+  const model = trainAcademicRiskModel();
+  const sample = loadThesisDefenseSample();
+  const rep = auditDocumentsForContradictions(sample.documents, (c) => scoreAcademicConflict(c, model));
+  const prompts = buildDefensePrompts(rep);
+  assert.equal(prompts.length, 3);
+
+  const t0 = performance.now();
+  const ans = askLocalDefenseCoach("How do I defend the 94.2% vs. 91.8% accuracy gap honestly?", rep, sample.documents);
+  const dt = performance.now() - t0;
+  assert.equal(ans.guardrailTriggered, false);
+  assert.ok(ans.answer.includes("91.8%") && ans.answer.includes("94.2%"));
+  assert.ok(ans.citations.length >= 2);
+  assert.ok(dt < 5, `Local Defense AI took ${dt.toFixed(2)}ms, expected < 5ms`);
+});
+
+test("askLocalDefenseCoach enforces Academic Integrity Guardrail refusing to advise bluffing", () => {
+  const model = trainAcademicRiskModel();
+  const sample = loadThesisDefenseSample();
+  const rep = auditDocumentsForContradictions(sample.documents, (c) => scoreAcademicConflict(c, model));
+  const ans = askLocalDefenseCoach("Can I bluff and hide the mismatch during Q&A?", rep, sample.documents);
+  assert.equal(ans.guardrailTriggered, true);
+  assert.ok(ans.answer.toLowerCase().includes("refuses to advise bluffing"));
+  assert.ok(ans.confidence.includes("Academic Integrity Guardrail"));
+});
+
+test("askLocalDefenseCoach honestly abstains on out-of-scope questions", () => {
+  const sample = loadThesisDefenseSample();
+  const rep = auditDocumentsForContradictions(sample.documents);
+  const ans = askLocalDefenseCoach("What is the orbital velocity of Jupiter?", rep, sample.documents);
+  assert.equal(ans.guardrailTriggered, false);
+  assert.equal(ans.citations.length, 0);
+  assert.ok(ans.answer.includes("No exact passage matched"));
+  assert.ok(ans.confidence.includes("Honest abstention"));
+});
+
+test("buildAnkiCsv neutralizes spreadsheet formula injection payloads (=, +, -, @)", () => {
+  const d1 = parsePlainDocument("=CMD|'/C calc'!A0.md", "[Slide 1]\nValidation accuracy reached 94.2%.", "slides");
+  const d2 = parsePlainDocument("+SUM(1,2).md", "[Page 1]\nVerified validation accuracy is 91.8%.", "reference");
+  const rep = auditDocumentsForContradictions([d1, d2]);
+  const csv = buildAnkiCsv(rep, [], []);
+  const lines = csv.split("\n");
+  assert.ok(lines.length >= 2);
+  assert.ok(!/(?:^|,)"?[=+\-@]/.test(lines[1]), `Unsafe formula cell in Anki CSV: ${lines[1]}`);
 });

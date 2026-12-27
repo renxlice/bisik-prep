@@ -5,7 +5,9 @@
  */
 
 function escapeCsvCell(val) {
-  const s = String(val || "").replace(/\r?\n/g, " ");
+  let s = String(val || "").replace(/\r?\n/g, " ");
+  // Neutralize spreadsheet CSV formula injection (=, +, -, @, tab, CR)
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
   if (/[",]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
